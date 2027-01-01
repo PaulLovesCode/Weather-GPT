@@ -1,10 +1,10 @@
-import asyncio
 import logging
 import math
-import os
+from contextlib import asynccontextmanager
 from typing import Any
 
 from fastapi import Depends, FastAPI, HTTPException, Query, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
@@ -12,41 +12,54 @@ from pydantic import BaseModel, Field, field_validator
 import config
 import http_client
 from cache import ProviderUnavailable
-from geocoding import get_coordinates, reverse_geocode, search_locations
-from intent import understand_weather_question
+from geocoding import (
+    GeocodingUnavailable,
+    _coordinate_fallback,
+    get_coordinates,
+    reverse_geocode,
+    search_locations,
+)
+from intent import parse_intent, understand_weather_question
 from llm import generate_weather_response
-from ratelimit import RATE_SCOPES, get_rate_limiter, rate_limit
-from cache import ProviderUnavailable
+from ratelimit import (
+    RATE_SCOPES,
+    client_ip_from_request,
+    get_rate_limiter,
+    rate_limit,
+)
 from weather import (
     WeatherResult,
+    get_bundle,
     get_forecast,
     get_hourly_forecast,
     get_weather,
 )
 
 config.setup_logging()
-
 logger = logging.getLogger("weathergpt.api")
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    http_client.get_shared_client()
+    try:
+        yield
+    finally:
+        await http_client.close_shared_client()
+
 
 app = FastAPI(
     title="WeatherGPT API",
     description="AI-powered conversational weather intelligence platform",
-    version="0.1.0",
+    version="0.2.0",
+    lifespan=lifespan,
 )
 
+
 def _parse_cors_origins() -> list[str]:
-    """Read CORS_ORIGINS env var and return a clean list of origins.
+    """Read CORS_ORIGINS env var (comma-separated exact origins)."""
+    import os
 
-    Each origin is stripped of surrounding whitespace and trailing slashes
-    so that browser ``Origin`` headers (which never carry a trailing slash)
-    always match even if the env var was pasted with one.
-
-    Defaults cover local development + the Vercel production domain and its
-    wildcard preview pattern. The preview wildcard
-    (``https://*.vercel.app``) is accepted by FastAPI's CORSMiddleware when
-    ``allow_origin_regex`` is used, but we include it here as a plain
-    string for clarity; callers that need regex support should extend this.
-    """
     raw = os.getenv(
         "CORS_ORIGINS",
         (
@@ -56,36 +69,36 @@ def _parse_cors_origins() -> list[str]:
             "https://weather2-git-main-atmosphereai.vercel.app"
         ),
     )
-    return [origin.strip().rstrip("/") for origin in raw.split(",") if origin.strip()]
+    return [
+        origin.strip().rstrip("/").lower()
+        for origin in raw.split(",")
+        if origin.strip()
+    ]
 
 
 _CORS_ORIGINS = _parse_cors_origins()
+_CORS_ORIGIN_REGEX = config.CORS_ORIGIN_REGEX.strip() or None
 
 app.add_middleware(
     CORSMiddleware,
     allow_origins=_CORS_ORIGINS,
+    allow_origin_regex=_CORS_ORIGIN_REGEX,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 
-@app.on_event("startup")
-async def _startup() -> None:
-    http_client.get_shared_client()
-
-
-@app.on_event("shutdown")
-async def _shutdown() -> None:
-    await http_client.close_shared_client()
-
-
 # ============================================================
-# Error format helpers
+# Error helpers
 # ============================================================
 
 def _error_response(
-    status: int, code: str, message: str, retryable: bool
+    status: int,
+    code: str,
+    message: str,
+    retryable: bool,
+    headers: dict[str, str] | None = None,
 ) -> JSONResponse:
     return JSONResponse(
         status_code=status,
@@ -97,6 +110,7 @@ def _error_response(
                 "retryable": retryable,
             },
         },
+        headers=headers,
     )
 
 
@@ -118,6 +132,52 @@ def _validate_coords(lat: float, lon: float) -> tuple[float, float]:
     return lat, lon
 
 
+def _clean_city(city: str) -> str:
+    cleaned = " ".join((city or "").split())
+    if not cleaned:
+        raise HTTPException(
+            status_code=400,
+            detail="Please enter a city name.",
+        )
+    if len(cleaned) > config.MAX_CITY_QUERY_LENGTH:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"City name is too long (max {config.MAX_CITY_QUERY_LENGTH} "
+                "characters)."
+            ),
+        )
+    return cleaned
+
+
+def _city_not_found() -> JSONResponse:
+    return _error_response(
+        404,
+        "LOCATION_NOT_FOUND",
+        "Location not found",
+        False,
+    )
+
+
+def _weather_unavailable() -> JSONResponse:
+    return _error_response(
+        503,
+        "WEATHER_SERVICE_UNAVAILABLE",
+        "Weather service is temporarily unavailable. Please try again shortly.",
+        True,
+    )
+
+
+async def _resolve_city(city: str) -> dict[str, Any] | None:
+    try:
+        return await get_coordinates(city)
+    except GeocodingUnavailable:
+        raise HTTPException(
+            status_code=503,
+            detail="Location search is temporarily unavailable. Please try again shortly.",
+        )
+
+
 # ============================================================
 # ROOT / HEALTH
 # ============================================================
@@ -126,7 +186,7 @@ def _validate_coords(lat: float, lon: float) -> tuple[float, float]:
 def root():
     return {
         "message": "WeatherGPT API is running",
-        "version": "0.1.0",
+        "version": "0.2.0",
     }
 
 
@@ -141,29 +201,24 @@ def health():
 # CITY-BASED WEATHER
 # ============================================================
 
-@app.get("/api/weather", dependencies=[Depends(rate_limit(config.WEATHER_RATE_LIMIT, scope="weather"))])
+@app.get(
+    "/api/weather",
+    dependencies=[Depends(rate_limit(config.WEATHER_RATE_LIMIT, scope="weather"))],
+)
 async def weather(city: str):
-    location = await get_coordinates(city)
-
+    city = _clean_city(city)
+    location = await _resolve_city(city)
     if location is None:
-        return {
-            "error": "Location not found",
-        }
+        return _city_not_found()
 
     try:
         weather_result = await get_weather(
             location["latitude"], location["longitude"]
         )
     except ProviderUnavailable:
-        return _error_response(
-            503, "WEATHER_SERVICE_UNAVAILABLE",
-            "Weather service is temporarily unavailable. "
-            "Please try again shortly.",
-            True,
-        )
+        return _weather_unavailable()
 
     data, source = weather_result.data, weather_result.source
-
     return {
         "location": location,
         "weather": data,
@@ -176,28 +231,40 @@ async def weather(city: str):
 # COORDINATE-BASED WEATHER
 # ============================================================
 
+async def _safe_reverse_geocode(
+    lat: float, lon: float, request: Request
+) -> dict[str, Any]:
+    """Reverse geocode with rate limiting; never raises."""
+    scope, limit, window_seconds = RATE_SCOPES["geocoding"]
+    limiter = get_rate_limiter()
+    client_ip = client_ip_from_request(request)
+    allowed = await limiter.is_allowed(scope, client_ip, limit, window_seconds)
+    if not allowed:
+        logger.warning(
+            "geocoder provider=nominatim rate_limited ip=%s; using coordinate fallback",
+            client_ip,
+        )
+        return _coordinate_fallback(lat, lon)
+
+    return await reverse_geocode(lat, lon)
+
+
 @app.get(
     "/api/weather/current",
     dependencies=[Depends(rate_limit(config.WEATHER_RATE_LIMIT, scope="weather"))],
 )
 async def current_weather(
+    request: Request,
     lat: float = Query(...),
     lon: float = Query(...),
-    request: Request = None,
 ):
     lat, lon = _validate_coords(lat, lon)
-
     location = await _safe_reverse_geocode(lat, lon, request)
 
     try:
         weather_result = await get_weather(lat, lon)
     except ProviderUnavailable:
-        return _error_response(
-            503, "WEATHER_SERVICE_UNAVAILABLE",
-            "Weather service is temporarily unavailable. "
-            "Please try again shortly.",
-            True,
-        )
+        return _weather_unavailable()
 
     return {
         "location": location,
@@ -208,61 +275,62 @@ async def current_weather(
 
 
 # ============================================================
-# CITY LOCATION
+# CITY LOCATION / SEARCH
 # ============================================================
 
-@app.get("/api/location", dependencies=[Depends(rate_limit("20/minute", scope="location"))])
+@app.get(
+    "/api/location",
+    dependencies=[Depends(rate_limit("20/minute", scope="location"))],
+)
 async def location(city: str):
-    result = await get_coordinates(city)
-
+    city = _clean_city(city)
+    result = await _resolve_city(city)
     if result is None:
-        return {
-            "error": "Location not found",
-        }
-
+        return _city_not_found()
     return result
 
 
-@app.get("/api/locations", dependencies=[Depends(rate_limit("20/minute", scope="location"))])
+@app.get(
+    "/api/locations",
+    dependencies=[Depends(rate_limit("20/minute", scope="location"))],
+)
 async def locations(city: str):
-    results = await search_locations(city)
-
+    city = _clean_city(city)
+    try:
+        results = await search_locations(city)
+    except GeocodingUnavailable:
+        raise HTTPException(
+            status_code=503,
+            detail="Location search is temporarily unavailable. Please try again shortly.",
+        )
     if not results:
-        return {
-            "error": "Location not found",
-        }
-
-    return {
-        "results": results,
-    }
+        return _city_not_found()
+    return {"results": results}
 
 
 # ============================================================
 # CITY-BASED FORECAST
 # ============================================================
 
-@app.get("/api/forecast", dependencies=[Depends(rate_limit(config.FORECAST_RATE_LIMIT, scope="forecast"))])
+@app.get(
+    "/api/forecast",
+    dependencies=[Depends(rate_limit(config.FORECAST_RATE_LIMIT, scope="forecast"))],
+)
 async def forecast(city: str):
-    location = await get_coordinates(city)
-
+    city = _clean_city(city)
+    location = await _resolve_city(city)
     if location is None:
-        return {
-            "error": "Location not found",
-        }
+        return _city_not_found()
 
-    forecast_result, hourly_result = await asyncio.gather(
-        get_forecast(location["latitude"], location["longitude"]),
-        get_hourly_forecast(location["latitude"], location["longitude"]),
-        return_exceptions=True,
-    )
-
-    forecast_data = _unwrap(forecast_result, "forecast", default=[])
-    hourly_data = _unwrap(hourly_result, "hourly", default=[])
+    try:
+        bundle = await get_bundle(location["latitude"], location["longitude"])
+    except ProviderUnavailable:
+        return _weather_unavailable()
 
     return {
         "location": location,
-        "forecast": forecast_data,
-        "hourly": hourly_data,
+        "forecast": bundle.data["forecast"],
+        "hourly": bundle.data["hourly"],
     }
 
 
@@ -275,27 +343,22 @@ async def forecast(city: str):
     dependencies=[Depends(rate_limit(config.FORECAST_RATE_LIMIT, scope="forecast"))],
 )
 async def current_forecast(
+    request: Request,
     lat: float = Query(...),
     lon: float = Query(...),
-    request: Request = None,
 ):
     lat, lon = _validate_coords(lat, lon)
-
     location = await _safe_reverse_geocode(lat, lon, request)
 
-    forecast_result, hourly_result = await asyncio.gather(
-        get_forecast(lat, lon),
-        get_hourly_forecast(lat, lon),
-        return_exceptions=True,
-    )
-
-    forecast_data = _unwrap(forecast_result, "forecast", default=[])
-    hourly_data = _unwrap(hourly_result, "hourly", default=[])
+    try:
+        bundle = await get_bundle(lat, lon)
+    except ProviderUnavailable:
+        return _weather_unavailable()
 
     return {
         "location": location,
-        "forecast": forecast_data,
-        "hourly": hourly_data,
+        "forecast": bundle.data["forecast"],
+        "hourly": bundle.data["hourly"],
     }
 
 
@@ -318,49 +381,31 @@ def _unwrap(result: Any, label: str, default: Any) -> Any:
     dependencies=[Depends(rate_limit(config.CURRENT_RATE_LIMIT, scope="current"))],
 )
 async def current(
+    request: Request,
     lat: float = Query(...),
     lon: float = Query(...),
-    request: Request = None,
 ):
     lat, lon = _validate_coords(lat, lon)
-
     location = await _safe_reverse_geocode(lat, lon, request)
 
-    weather_result, forecast_result, hourly_result = await asyncio.gather(
-        get_weather(lat, lon),
-        get_forecast(lat, lon),
-        get_hourly_forecast(lat, lon),
-        return_exceptions=True,
-    )
+    try:
+        bundle = await get_bundle(lat, lon)
+    except ProviderUnavailable:
+        return _weather_unavailable()
 
-    # Current weather is the required payload -> stale fallback already
-    # applied inside get_weather; a genuine failure yields HTTP 503.
-    if isinstance(weather_result, BaseException):
-        logger.warning("current weather provider failed")
-        return _error_response(
-            503, "WEATHER_SERVICE_UNAVAILABLE",
-            "Weather service is temporarily unavailable. "
-            "Please try again shortly.",
-            True,
-        )
-
-    weather_data = weather_result.data
-    source = weather_result.source
-
-    forecast_data = _unwrap(forecast_result, "forecast", default=[])
-    hourly_data = _unwrap(hourly_result, "hourly", default=[])
-
+    data = bundle.data
+    source = bundle.source
     return {
         "location": location,
-        "weather": weather_data,
-        "forecast": forecast_data,
-        "hourly": hourly_data,
+        "weather": data["weather"],
+        "forecast": data["forecast"],
+        "hourly": data["hourly"],
         "cached": source in ("cache", "stale"),
         "degraded": source == "stale",
         "source_status": {
             "weather": source,
-            "forecast": result_source(forecast_result),
-            "hourly": result_source(hourly_result),
+            "forecast": source,
+            "hourly": source,
             "location": "fresh",
         },
     }
@@ -374,31 +419,6 @@ def result_source(result: Any) -> str:
     return "unknown"
 
 
-async def _safe_reverse_geocode(
-    lat: float, lon: float, request: Request
-) -> dict[str, Any]:
-    """Reverse geocode with rate limiting; never raises.
-
-    Respects the GEOCODING_RATE_LIMIT via its own IP scope. If the geocoder
-    is rate limited or fails, a coordinate-based location is returned so the
-    weather payload is never blocked by Nominatim.
-    """
-    from geocoding import _coordinate_fallback
-
-    scope, limit, window_seconds = RATE_SCOPES["geocoding"]
-    limiter = get_rate_limiter()
-    client_ip = request.client.host if request.client else "unknown"
-    allowed = await limiter.is_allowed(scope, client_ip, limit, window_seconds)
-    if not allowed:
-        logger.warning(
-            "geocoder provider=nominatim rate_limited ip=%s; using coordinate fallback",
-            client_ip,
-        )
-        return _coordinate_fallback(lat, lon)
-
-    return await reverse_geocode(lat, lon)
-
-
 # ============================================================
 # DEDICATED HOURLY FORECAST
 # ============================================================
@@ -408,21 +428,21 @@ async def _safe_reverse_geocode(
     dependencies=[Depends(rate_limit(config.FORECAST_RATE_LIMIT, scope="forecast"))],
 )
 async def hourly_forecast(city: str):
-    location = await get_coordinates(city)
+    city = _clean_city(city)
+    location = await _resolve_city(city)
     if location is None:
-        return {"error": "Location not found"}
+        return _city_not_found()
 
-    hourly_result = await get_hourly_forecast(
-        location["latitude"], location["longitude"]
-    )
-    hourly_data = (
-        hourly_result.data
-        if isinstance(hourly_result, WeatherResult)
-        else []
-    )
+    try:
+        hourly_result = await get_hourly_forecast(
+            location["latitude"], location["longitude"]
+        )
+    except ProviderUnavailable:
+        return _weather_unavailable()
+
     return {
         "location": location,
-        "hourly": hourly_data,
+        "hourly": hourly_result.data,
     }
 
 
@@ -431,23 +451,21 @@ async def hourly_forecast(city: str):
     dependencies=[Depends(rate_limit(config.FORECAST_RATE_LIMIT, scope="forecast"))],
 )
 async def current_hourly_forecast(
+    request: Request,
     lat: float = Query(...),
     lon: float = Query(...),
-    request: Request = None,
 ):
     lat, lon = _validate_coords(lat, lon)
-
     location = await _safe_reverse_geocode(lat, lon, request)
 
-    hourly_result = await get_hourly_forecast(lat, lon)
-    hourly_data = (
-        hourly_result.data
-        if isinstance(hourly_result, WeatherResult)
-        else []
-    )
+    try:
+        hourly_result = await get_hourly_forecast(lat, lon)
+    except ProviderUnavailable:
+        return _weather_unavailable()
+
     return {
         "location": location,
-        "hourly": hourly_data,
+        "hourly": hourly_result.data,
     }
 
 
@@ -459,10 +477,13 @@ class ChatRequest(BaseModel):
     message: str = Field(..., min_length=1)
     previous_location: str | None = None
     history: list[str] = Field(default_factory=list)
+    unit: str | None = None
 
     @field_validator("message")
     @classmethod
-    def _check_message_length(cls, value: str) -> str:
+    def _check_message(cls, value: str) -> str:
+        if not value or not value.strip():
+            raise ValueError("Message cannot be empty.")
         if len(value) > config.MAX_CHAT_MESSAGE_LENGTH:
             raise ValueError(
                 f"Message too long (max {config.MAX_CHAT_MESSAGE_LENGTH} "
@@ -482,7 +503,19 @@ class ChatRequest(BaseModel):
 
 
 class IntentRequest(BaseModel):
-    message: str = Field(..., min_length=1, max_length=config.MAX_CHAT_MESSAGE_LENGTH)
+    message: str = Field(
+        ..., min_length=1, max_length=config.MAX_CHAT_MESSAGE_LENGTH
+    )
+
+
+def _location_from_history(history: list[str]) -> str | None:
+    for line in reversed(history):
+        if not isinstance(line, str):
+            continue
+        parsed = parse_intent(line)
+        if parsed.location:
+            return parsed.location
+    return None
 
 
 @app.post(
@@ -490,42 +523,39 @@ class IntentRequest(BaseModel):
     dependencies=[Depends(rate_limit(config.CHAT_RATE_LIMIT, scope="chat"))],
 )
 async def chat(request: ChatRequest):
-    message = request.message
-
-    # Understand the user's question using the LLM (Gemini -> OpenRouter)
+    message = request.message.strip()
     intent = await understand_weather_question(message)
 
-    # Use the location detected by the LLM
     city = intent.location
-
-    # If no location was mentioned, use the previous location
-    if not city:
+    if not city and request.previous_location:
         city = request.previous_location
+    if not city:
+        city = _location_from_history(request.history)
 
-    # Still no location available
     if not city:
         return {
             "reply": "Please tell me which city you want weather information for.",
         }
 
-    # Convert city name to coordinates
-    location = await get_coordinates(city)
+    city = _clean_city(city)
+    try:
+        location = await get_coordinates(city)
+    except GeocodingUnavailable:
+        return {
+            "reply": (
+                "I can't look up locations right now. Please try again in a "
+                "moment."
+            )
+        }
 
     if location is None:
         return {
             "reply": f"I couldn't find the location '{city}'.",
         }
 
-    # Get current weather
-    weather_result = await get_weather(
-        location["latitude"], location["longitude"]
-    )
-    weather_data = (
-        weather_result.data
-        if isinstance(weather_result, WeatherResult)
-        else None
-    )
-    if weather_data is None:
+    try:
+        bundle = await get_bundle(location["latitude"], location["longitude"])
+    except ProviderUnavailable:
         return {
             "reply": (
                 "I'm sorry, the weather service is temporarily unavailable. "
@@ -534,34 +564,38 @@ async def chat(request: ChatRequest):
             "location": location,
         }
 
-    # Get 7-day forecast
-    forecast_result = await get_forecast(
-        location["latitude"], location["longitude"]
-    )
-    forecast_data = (
-        forecast_result.data
-        if isinstance(forecast_result, WeatherResult)
-        else []
-    )
-
-    # Generate natural-language response
+    data = bundle.data
     try:
         reply = await generate_weather_response(
-            message,
-            weather_data,
-            forecast_data,
+            user_message=message,
+            weather_data=data["weather"],
+            forecast_data=data["forecast"],
+            hourly_data=data["hourly"],
+            location_name=location.get("name", city),
+            unit=request.unit,
+            history=request.history,
+            request_type=intent.request_type,
+            time_period=intent.time_period,
         )
     except Exception:
-        logger.warning("LLM response generation failed; returning fallback")
-        reply = (
-            f"Right now in {location['name']} it's "
-            f"{weather_data.get('temperature')}°C with "
-            f"{weather_data.get('condition', '')}."
+        logger.exception("chat response composition failed; using basic fallback")
+        from llm import compose_weather_reply
+
+        reply = compose_weather_reply(
+            location_name=location.get("name", city),
+            weather_data=data["weather"],
+            forecast_data=data["forecast"],
+            hourly_data=data["hourly"],
+            request_type=intent.request_type,
+            time_period=intent.time_period,
+            unit=request.unit,
         )
 
     return {
         "reply": reply,
         "location": location,
+        "cached": bundle.source in ("cache", "stale"),
+        "degraded": bundle.source == "stale",
     }
 
 
@@ -584,35 +618,64 @@ async def test_intent(request: IntentRequest):
 
 @app.exception_handler(ProviderUnavailable)
 async def _provider_unavailable_handler(request: Request, exc: ProviderUnavailable):
+    return _weather_unavailable()
+
+
+@app.exception_handler(GeocodingUnavailable)
+async def _geocoding_unavailable_handler(
+    request: Request, exc: GeocodingUnavailable
+):
     return _error_response(
-        503, "WEATHER_SERVICE_UNAVAILABLE",
-        "Weather service is temporarily unavailable. Please try again shortly.",
+        503,
+        "GEOCODING_SERVICE_UNAVAILABLE",
+        "Location search is temporarily unavailable. Please try again shortly.",
         True,
     )
 
 
+@app.exception_handler(RequestValidationError)
+async def _validation_error_handler(request: Request, exc: RequestValidationError):
+    errors = exc.errors()
+    if errors:
+        first = errors[0]
+        loc = ".".join(str(part) for part in first.get("loc", []) if part != "body")
+        msg = first.get("msg", "Invalid request.")
+        message = f"{loc}: {msg}" if loc else msg
+    else:
+        message = "Invalid request."
+    return _error_response(422, "VALIDATION_ERROR", message, False)
+
+
 @app.exception_handler(HTTPException)
 async def _http_exception_handler(request: Request, exc: HTTPException):
+    headers = dict(exc.headers) if exc.headers else None
     if exc.status_code == 429:
-        return JSONResponse(
-            status_code=429,
-            content={
-                "detail": "Rate limit exceeded. Please try again later.",
-                "error": {
-                    "code": "RATE_LIMITED",
-                    "message": "Too many requests. Please try again later.",
-                    "retryable": True,
-                },
-            },
+        return _error_response(
+            429,
+            "RATE_LIMITED",
+            "Too many requests. Please try again later.",
+            True,
+            headers=headers,
         )
-    return JSONResponse(
-        status_code=exc.status_code,
-        content={
-            "detail": str(exc.detail),
-            "error": {
-                "code": "VALIDATION_ERROR" if exc.status_code in (400, 422) else "ERROR",
-                "message": str(exc.detail),
-                "retryable": False,
-            },
-        },
+    if exc.status_code == 404:
+        return _error_response(
+            404, "LOCATION_NOT_FOUND", str(exc.detail), False, headers=headers
+        )
+    return _error_response(
+        exc.status_code,
+        "VALIDATION_ERROR" if exc.status_code in (400, 422) else "ERROR",
+        str(exc.detail),
+        False,
+        headers=headers,
+    )
+
+
+@app.exception_handler(Exception)
+async def _unhandled_exception_handler(request: Request, exc: Exception):
+    logger.exception("Unhandled error on %s %s", request.method, request.url.path)
+    return _error_response(
+        500,
+        "INTERNAL_ERROR",
+        "Something went wrong on our side. Please try again shortly.",
+        True,
     )

@@ -327,7 +327,13 @@ export default function Home() {
     setChatMessages((prev) => [...prev, userMsg]);
 
     try {
-      const data = await postChatMessage(userMessage, previousLocation);
+      const history = chatMessages.slice(-10).map((msg) => msg.content);
+      const data = await postChatMessage(
+        userMessage,
+        previousLocation,
+        unit === "F" ? "imperial" : "metric",
+        history
+      );
 
       if (data.reply) {
         const assistantMsg: ChatMessage = {

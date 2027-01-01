@@ -1,17 +1,28 @@
 """Geocoding: Open-Meteo city search + Nominatim/BigDataCloud reverse geocoding.
 
-Nominatim fixes:
+City search:
+  - cached (``GEOCODING_CACHE_TTL``) with single-flight deduplication
+  - keeps provider relevance order (no country bias)
+  - falls back to the text before a comma when a query like "London, UK"
+    returns no exact match
+  - raises :class:`GeocodingUnavailable` when the provider is down and no
+    stale cached result exists, so endpoints can return a 503 instead of
+    pretending the city does not exist
+
+Reverse geocoding fixes:
   - always sends an identifying User-Agent from ``NOMINATIM_USER_AGENT``
   - explicit timeouts
   - retries only transient failures (via http_client)
   - TTL-caches reverse-geocoding results (default 1 hour)
-  - rate limited via GENCODING rate scope (enforced at the route level)
+  - rate limited via GEOCODING rate scope (enforced at the route level)
   - falls back to coordinate-based location on failure so the weather
     endpoint still works when Nominatim is unavailable
 """
 
 import logging
 from typing import Any
+
+import httpx
 
 import config
 import http_client
@@ -30,8 +41,18 @@ BIGDATACLOUD_URL = (
 )
 
 
+class GeocodingUnavailable(Exception):
+    """City search provider failed and no stale cached result exists."""
+
+
 def _headers() -> dict[str, str]:
     return {"User-Agent": config.NOMINATIM_USER_AGENT}
+
+
+def normalize_city_query(city: str) -> str:
+    if not isinstance(city, str):
+        return ""
+    return " ".join(city.split())
 
 
 _ADMIN_SUFFIXES = (
@@ -67,52 +88,81 @@ def _clean_place_name(raw: str) -> str:
 
 
 async def search_locations(city: str) -> list[dict[str, Any]]:
-    """City -> candidate locations via Open-Meteo geocoding."""
-    params = {
-        "name": city,
-        "count": 5,
-        "language": "en",
-        "format": "json",
-    }
+    """City -> candidate locations via Open-Meteo geocoding (cached)."""
+    query = normalize_city_query(city)
+    if not query:
+        return []
+
+    cache = get_geocoding_cache()
+    key = f"search:{query.lower()}"
+    ttl = config.GEOCODING_CACHE_TTL
+
+    async def _fetch() -> list[dict[str, Any]]:
+        params = {
+            "name": query,
+            "count": 5,
+            "language": "en",
+            "format": "json",
+        }
+        try:
+            response = await http_client.get(
+                OPEN_METEO_GEO_URL,
+                provider="open-meteo",
+                operation="geocoding.search",
+                params=params,
+                headers=_headers(),
+            )
+            data = response.json()
+        except (http_client.RetryExhausted, httpx.HTTPError, ValueError, TypeError) as exc:
+            logger.warning(
+                "geocoder provider=open-meteo operation=search error=%s",
+                type(exc).__name__,
+            )
+            raise GeocodingUnavailable("geocoding search failed") from exc
+
+        raw_results = data.get("results") if isinstance(data, dict) else None
+        if not isinstance(raw_results, list):
+            return []
+
+        locations: list[dict[str, Any]] = []
+        for item in raw_results:
+            if not isinstance(item, dict):
+                continue
+            name = item.get("name")
+            latitude = item.get("latitude")
+            longitude = item.get("longitude")
+            if not name or latitude is None or longitude is None:
+                continue
+            locations.append(
+                {
+                    "name": name,
+                    "latitude": latitude,
+                    "longitude": longitude,
+                    "country": item.get("country"),
+                    "admin1": item.get("admin1"),
+                }
+            )
+        return locations[:5]
+
     try:
-        response = await http_client.get(
-            OPEN_METEO_GEO_URL,
-            provider="open-meteo",
-            operation="geocoding.search",
-            params=params,
-            headers=_headers(),
-        )
-        data = response.json()
-    except http_client.RetryExhausted:
-        logger.warning("geocoder provider=open-meteo operation=search error=unavailable")
-        return []
-
-    if "results" not in data or not data["results"]:
-        return []
-
-    locations = []
-    for location in data["results"]:
-        locations.append({
-            "name": location["name"],
-            "latitude": location["latitude"],
-            "longitude": location["longitude"],
-            "country": location.get("country"),
-            "admin1": location.get("admin1"),
-        })
-
-    # Prefer Indian locations if ambiguity exists
-    locations.sort(
-        key=lambda location: (
-            location.get("country") != "India",
-            location.get("name", ""),
-        )
-    )
-
-    return locations
+        return await cache.get_or_fetch(key, ttl, _fetch)
+    except GeocodingUnavailable:
+        stale = await cache.get_stale(key)
+        if stale is not None:
+            return stale
+        raise
 
 
 async def get_coordinates(city: str) -> dict[str, Any] | None:
-    locations = await search_locations(city)
+    query = normalize_city_query(city)
+    if not query:
+        return None
+
+    locations = await search_locations(query)
+    if not locations and "," in query:
+        head = query.split(",", 1)[0].strip()
+        if head and head.lower() != query.lower():
+            locations = await search_locations(head)
     if not locations:
         return None
     return locations[0]
@@ -123,7 +173,7 @@ def _coordinate_fallback(
 ) -> dict[str, Any]:
     """Location payload using coordinates when no usable place name exists."""
     return {
-        "name": "Nearest Location",
+        "name": "Your location",
         "latitude": latitude,
         "longitude": longitude,
     }
@@ -136,11 +186,6 @@ async def reverse_geocode(
     the original coordinates with a generic label on failure."""
     key = coordinate_key(latitude, longitude)
     cache = get_geocoding_cache()
-
-    fresh = await cache.get_fresh(key, config.GEOCODING_CACHE_TTL)
-    if fresh is not None:
-        logger.info("cache hit operation=reverse_geocode key=%s", key)
-        return fresh
 
     async def _fetch() -> dict[str, Any]:
         # 1. Nominatim (fine-grained town/suburb/county names)
@@ -160,7 +205,9 @@ async def reverse_geocode(
         return _coordinate_fallback(latitude, longitude)
 
     try:
-        return await cache.get_or_fetch(key, config.GEOCODING_CACHE_TTL, _fetch)
+        return await cache.get_or_fetch(
+            key, config.GEOCODING_CACHE_TTL, _fetch
+        )
     except ProviderUnavailable:
         logger.warning(
             "geocoder provider=nominatim,bdc error=unavailable; using coordinate fallback"

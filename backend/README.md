@@ -35,16 +35,18 @@ pip install -r requirements.txt
 
 # 4. Create your environment file
 cp .env.example .env
-#   -> open .env and set GEMINI_API_KEY (required for chat) and, optionally,
-#      OPENROUTER_API_KEY (fallback for chat)
+#   -> chat works without any keys via a deterministic composer; add
+#      GEMINI_API_KEY and/or OPENROUTER_API_KEY to enable LLM phrasing
 ```
 
 ### API keys
 
 | Key | Required | Used for |
 |---|---|---|
-| `GEMINI_API_KEY` | Yes for chat | WeatherGPT chat + intent parsing (Google AI Studio: https://aistudio.google.com) |
-| `OPENROUTER_API_KEY` | Optional | Fallback for chat if Gemini fails (https://openrouter.ai) |
+| `GEMINI_API_KEY` | Optional | Enhances chat phrasing + intent parsing (Google AI Studio: https://aistudio.google.com) |
+| `OPENROUTER_API_KEY` | Optional | Fallback LLM provider if Gemini is unavailable or unset (https://openrouter.ai) |
+
+Placeholder keys such as `your_gemini_api_key` are ignored. Without usable keys, chat and intent parsing use the built-in deterministic parser/composer.
 
 All weather/forecast/geocoding data comes from free public APIs (Open-Meteo, Nominatim, BigDataCloud) — **no key needed** for the non-chat endpoints.
 
@@ -135,7 +137,18 @@ Returns everything for the frontend in one call: reverse-geocoded location, curr
 }
 ```
 
-If the city is not found: HTTP 200 with `{ "error": "Location not found" }`.
+If the city is not found: HTTP 404 with `{ "detail": "Location not found", "error": { "code": "LOCATION_NOT_FOUND", ... } }`.
+
+### Error status codes
+
+| Status | When |
+| --- | --- |
+| 400 | Blank/oversized city name, invalid latitude/longitude |
+| 404 | City or location not found |
+| 422 | Invalid request body/query schema |
+| 429 | Rate limit exceeded (includes `Retry-After` header) |
+| 502/503 | Upstream weather/geocoding provider unavailable |
+| 500 | Unexpected server error |
 
 ### 7-day + hourly forecast
 `GET /api/forecast?city={city}` → `{ "location": {...}, "forecast": [...], "hourly": [...] }`
@@ -154,25 +167,37 @@ If the city is not found: HTTP 200 with `{ "error": "Location not found" }`.
 
 ```json
 // Body
-{ "message": "Is it going to rain in Mumbai today?", "previous_location": "Mumbai" }
+{
+  "message": "Is it going to rain in Mumbai today?",
+  "previous_location": "Mumbai",
+  "unit": "metric",
+  "history": ["What's the weather in Mumbai?"]
+}
 ```
 
 ```json
 // Response
-{ "reply": "...", "location": { "name": "Mumbai", "latitude": 19.07, "longitude": 72.87 } }
+{ "reply": "...", "location": { "name": "Mumbai", "latitude": 19.07, "longitude": 72.87 }, "cached": false, "degraded": false }
 ```
 
-`previous_location` lets the assistant answer follow-ups like "what about tomorrow?" without re-stating the city. If `message` is empty or longer than 4000 chars, you get HTTP 422.
+- `previous_location` and `history` let the assistant answer follow-ups like "what about tomorrow?" without re-stating the city.
+- `unit` is optional: `"metric"` (default, °C / km/h) or `"imperial"` (°F / mph). Both replies and LLM prompts honor it.
+- Deterministic intent parsing extracts the city, topic (rain, temperature, wind, humidity, forecast, current) and time period (now, today, tomorrow, next 7 days) with no keys.
+- Answers are composed from current + 7-day daily + 24-hour hourly data. Without usable LLM keys (or if the LLM times out/fails) a grounded plain-language fallback answers the actual question.
+- If `message` is empty or longer than `MAX_CHAT_MESSAGE_LENGTH`, or `history` exceeds `MAX_CHAT_HISTORY`, you get HTTP 422.
+
+`POST /api/test-intent` with `{ "message": "..." }` returns the parsed `{ "location", "request_type", "time_period" }` without fetching weather.
 
 ---
 
 ## Behavior notes
 
-- **Rate limits** (per IP): weather/current 30/min, forecast 20/min, chat 10/min, geocoding 10/min. Over the limit → HTTP 429.
-- **Caching**: results are cached in memory (weather 5 min, forecast 15 min, geocoding 1 h). Repeated identical requests are deduplicated (single-flight) — one in-flight provider call serves concurrent waiters.
+- **Rate limits** (per IP): weather/current 30/min, forecast 20/min, chat 10/min, geocoding 10/min. Over the limit → HTTP 429 with a `Retry-After` header. When `TRUST_PROXY_HEADERS=true` (default for Render/Vercel/nginx) the client IP is read from `X-Forwarded-For`/`X-Real-IP`. Stale limiter entries are pruned periodically.
+- **Caching**: current + daily + hourly come from a single Open-Meteo request cached per rounded coordinate (weather 5 min / forecast 15 min / hourly 5 min TTLs are supported; the bundle uses `WEATHER_CACHE_TTL`). City searches and reverse geocodes are cached for `GEOCODING_CACHE_TTL` (default 1 h). Concurrent identical requests are deduplicated (single-flight).
 - **Stale fallback**: if Open-Meteo is briefly unreachable, a stale cached copy is returned with `degraded: true` instead of an error.
-- **Chat**: multiple Gemini models are tried in order (`GEMINI_MODELS` config); a permanent model failure falls through to OpenRouter.
+- **Chat**: deterministic intent parsing runs first; LLM intent extraction is only consulted when no city is found in the message, and never overrides a parsed city. For replies, Gemini (multiple models via `GEMINI_MODELS`) is tried first, then OpenRouter, each with explicit timeouts and an overall `LLM_TOTAL_TIMEOUT` budget. Failures fall through to the grounded deterministic composer.
 - **Reverse geocoding**: Nominatim first, then BigDataCloud, then coordinates-only fallback — so weather never blocks on a geocoder outage.
+- **CORS**: exact origins from `CORS_ORIGINS` plus Vercel preview domains matched by `CORS_ORIGIN_REGEX`.
 
 ## Configuration (all overridable via `.env`)
 
@@ -189,7 +214,17 @@ See `.env.example` for the complete list — timeouts, retries, rate limits, cac
 | `http_client.py` | Shared HTTP client with bounded retries |
 | `cache.py` | TTL cache + single-flight + stale fallback |
 | `ratelimit.py` | Per-IP sliding-window rate limiter |
-| `llm.py` | LLM routing (Gemini → OpenRouter) |
-| `intent.py` | Natural-language query → structured intent |
+| `llm.py` | Grounded deterministic replies + optional LLM routing (Gemini → OpenRouter) |
+| `intent.py` | Deterministic intent parser + optional LLM extraction |
 | `gemini_utils.py` | Gemini client + model fallback |
 | `openrouter_utils.py` | OpenRouter client + retry |
+| `tests/` | pytest suite (mocked providers/LLMs, no network required) |
+
+## Tests
+
+```bash
+cd backend
+./venv/bin/python -m pytest
+```
+
+The suite mocks external providers and runs without API keys or network access.

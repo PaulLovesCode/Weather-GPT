@@ -64,7 +64,9 @@ export async function fetchCurrentAndForecastByCoords(
 
 export async function postChatMessage(
   message: string,
-  previousLocation?: string | null
+  previousLocation?: string | null,
+  unit?: "metric" | "imperial",
+  history?: string[]
 ): Promise<{ reply?: string; location?: { name: string } }> {
   const response = await fetch(`${API_BASE_URL}/api/chat`, {
     method: "POST",
@@ -72,6 +74,8 @@ export async function postChatMessage(
     body: JSON.stringify({
       message: message.trim(),
       previous_location: previousLocation || null,
+      unit: unit || "metric",
+      history: history || [],
     }),
   });
 

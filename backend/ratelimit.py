@@ -17,9 +17,9 @@ Never expose stack traces or internal details.
 """
 
 import asyncio
+import math
 import time
 from dataclasses import dataclass, field
-from typing import Awaitable, Callable
 
 from fastapi import Depends, HTTPException, Request
 
@@ -29,6 +29,7 @@ import config
 @dataclass
 class _ScopeState:
     hits: list[float] = field(default_factory=list)
+    last_seen: float = 0.0
 
 
 class SlidingWindowRateLimiter:
@@ -37,6 +38,51 @@ class SlidingWindowRateLimiter:
     def __init__(self) -> None:
         self._states: dict[tuple[str, str], _ScopeState] = {}
         self._lock = asyncio.Lock()
+        self._calls = 0
+
+    def _prune_stale(self, now: float) -> None:
+        # Entries untouched for longer than any configured window can be
+        # dropped safely; the largest supported window is one hour.
+        stale_cutoff = now - 3600.0
+        stale_keys = [
+            key
+            for key, state in self._states.items()
+            if state.last_seen <= 0
+            or state.last_seen < stale_cutoff
+            or (state.hits and state.hits[-1] < stale_cutoff)
+        ]
+        for key in stale_keys:
+            self._states.pop(key, None)
+
+    async def check(
+        self,
+        scope: str,
+        identifier: str,
+        limit: int,
+        window_seconds: float,
+    ) -> tuple[bool, float]:
+        """Return ``(allowed, retry_after_seconds)`` for one request."""
+        now = time.monotonic()
+        key = (scope, identifier)
+
+        async with self._lock:
+            self._calls += 1
+            if self._calls % 256 == 0 or len(self._states) > 2048:
+                self._prune_stale(now)
+
+            state = self._states.setdefault(key, _ScopeState())
+            state.last_seen = now
+            # Prune hits that have fallen out of the window
+            cutoff = now - window_seconds
+            state.hits = [t for t in state.hits if t >= cutoff]
+
+            if len(state.hits) >= limit:
+                oldest = state.hits[0] if state.hits else now
+                retry_after = max(1.0, oldest + window_seconds - now)
+                return False, retry_after
+
+            state.hits.append(now)
+            return True, 0.0
 
     async def is_allowed(
         self,
@@ -45,32 +91,30 @@ class SlidingWindowRateLimiter:
         limit: int,
         window_seconds: float,
     ) -> bool:
-        now = time.monotonic()
-        key = (scope, identifier)
+        allowed, _ = await self.check(
+            scope, identifier, limit, window_seconds
+        )
+        return allowed
 
-        async with self._lock:
-            state = self._states.setdefault(key, _ScopeState())
-            # Prune hits that have fallen out of the window
-            cutoff = now - window_seconds
-            state.hits = [t for t in state.hits if t >= cutoff]
-
-            if len(state.hits) >= limit:
-                return False
-
-            state.hits.append(now)
-            return True
-
-    async def remaining(self, scope: str, identifier: str, limit: int) -> int:
-        window_seconds = 60.0
+    async def remaining(
+        self,
+        scope: str,
+        identifier: str,
+        limit: int,
+        window_seconds: float = 60.0,
+    ) -> int:
         now = time.monotonic()
         key = (scope, identifier)
         async with self._lock:
-            state = self._states.setdefault(key, _ScopeState())
+            state = self._states.get(key)
+            if state is None:
+                return limit
             state.hits = [t for t in state.hits if t >= now - window_seconds]
             return max(0, limit - len(state.hits))
 
     def reset(self) -> None:
         self._states.clear()
+        self._calls = 0
 
 
 _limiter = SlidingWindowRateLimiter()
@@ -78,6 +122,22 @@ _limiter = SlidingWindowRateLimiter()
 
 def get_rate_limiter() -> SlidingWindowRateLimiter:
     return _limiter
+
+
+def client_ip_from_request(request: Request) -> str:
+    """Resolve the client IP, honoring proxy headers when configured."""
+    if config.TRUST_PROXY_HEADERS:
+        forwarded = request.headers.get("x-forwarded-for")
+        if forwarded:
+            first = forwarded.split(",")[0].strip()
+            if first:
+                return first
+        real_ip = request.headers.get("x-real-ip")
+        if real_ip and real_ip.strip():
+            return real_ip.strip()
+    if request.client and request.client.host:
+        return request.client.host
+    return "unknown"
 
 
 def _parse_rate(rate: str) -> tuple[int, float]:
@@ -97,24 +157,20 @@ def _parse_rate(rate: str) -> tuple[int, float]:
 
 
 def rate_limit(rate_spec: str, scope: str = "http"):
-    """Build a FastAPI dependency enforcing an IP-based rate limit.
-
-    Usage:
-        app.get("/api/current",
-                dependencies=[Depends(rate_limit("30/minute", scope="current"))])
-    """
+    """Build a FastAPI dependency enforcing an IP-based rate limit."""
     limit, window_seconds = _parse_rate(rate_spec)
 
     async def dependency(request: Request) -> None:
         limiter = get_rate_limiter()
-        client_ip = request.client.host if request.client else "unknown"
-        allowed = await limiter.is_allowed(
+        client_ip = client_ip_from_request(request)
+        allowed, retry_after = await limiter.check(
             scope, client_ip, limit, window_seconds
         )
         if not allowed:
             raise HTTPException(
                 status_code=429,
                 detail="Rate limit exceeded. Please try again later.",
+                headers={"Retry-After": str(max(1, math.ceil(retry_after)))},
             )
 
     return dependency
@@ -131,16 +187,17 @@ RATE_SCOPES: dict[str, tuple[str, int, float]] = {
 }
 
 
-async def check_scope_limit(
-    scope_name: str, request: Request
-) -> None:
+async def check_scope_limit(scope_name: str, request: Request) -> None:
     """Programmatic rate-limit check for a named scope (429 on violation)."""
     scope, limit, window_seconds = RATE_SCOPES[scope_name]
     limiter = get_rate_limiter()
-    client_ip = request.client.host if request.client else "unknown"
-    allowed = await limiter.is_allowed(scope, client_ip, limit, window_seconds)
+    client_ip = client_ip_from_request(request)
+    allowed, retry_after = await limiter.check(
+        scope, client_ip, limit, window_seconds
+    )
     if not allowed:
         raise HTTPException(
             status_code=429,
             detail="Rate limit exceeded. Please try again later.",
+            headers={"Retry-After": str(max(1, math.ceil(retry_after)))},
         )

@@ -9,20 +9,17 @@ from openai import (
     APIStatusError,
 )
 
+import config
+
 logger = logging.getLogger("weathergpt.llm")
 
-MAX_RETRIES = 2
-BACKOFF_SECONDS = [0.5, 1.5]
+MAX_RETRIES = max(1, config.OPENROUTER_MAX_RETRIES)
+BACKOFF_SECONDS = [0.5, 1.5, 3.0]
 RETRIABLE_STATUS = {408, 409, 429, 500, 502, 503, 504}
 
 
 def setup_client() -> AsyncOpenAI | None:
-    import os
-    from dotenv import load_dotenv
-
-    load_dotenv()
-
-    api_key = os.getenv("OPENROUTER_API_KEY")
+    api_key = config.usable_api_key("OPENROUTER_API_KEY")
 
     if not api_key:
         return None
@@ -30,6 +27,8 @@ def setup_client() -> AsyncOpenAI | None:
     return AsyncOpenAI(
         api_key=api_key,
         base_url="https://openrouter.ai/api/v1",
+        timeout=config.OPENROUTER_TIMEOUT,
+        max_retries=0,
     )
 
 
@@ -60,10 +59,13 @@ async def complete_with_retry(
     for model_name in models:
         for attempt in range(MAX_RETRIES):
             try:
-                response = await client.chat.completions.create(
-                    model=model_name,
-                    messages=messages,
-                    **kwargs,
+                response = await asyncio.wait_for(
+                    client.chat.completions.create(
+                        model=model_name,
+                        messages=messages,
+                        **kwargs,
+                    ),
+                    timeout=config.OPENROUTER_TIMEOUT,
                 )
                 content = response.choices[0].message.content
 
@@ -98,7 +100,8 @@ async def complete_with_retry(
                 )
 
                 if attempt < MAX_RETRIES - 1:
-                    await asyncio.sleep(BACKOFF_SECONDS[attempt])
+                    delay = BACKOFF_SECONDS[min(attempt, len(BACKOFF_SECONDS) - 1)]
+                    await asyncio.sleep(delay)
 
         logger.warning(
             "OpenRouter model %s failed, trying fallback...",

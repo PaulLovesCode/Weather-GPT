@@ -115,17 +115,10 @@ async def request(
     persists past all retry attempts, or :class:`httpx.HTTPStatusError`
     for a final non-transient HTTP error status.
     """
-    owns_client = client is None
-    if owns_client:
-        client = httpx.AsyncClient(
-            timeout=httpx.Timeout(
-                connect=config.HTTP_TIMEOUT_CONNECT,
-                read=config.HTTP_TIMEOUT_READ,
-                write=config.HTTP_TIMEOUT_WRITE,
-                pool=config.HTTP_TIMEOUT_POOL,
-            ),
-            follow_redirects=True,
-        )
+    owns_client = False
+    if client is None:
+        # Reuse the pooled client; it is closed during app shutdown.
+        client = get_shared_client()
 
     worst_status: int | None = None
     worst_transport: BaseException | None = None

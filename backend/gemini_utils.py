@@ -40,7 +40,7 @@ class GeminiUnavailable(Exception):
 
 
 def get_gemini_client() -> Optional[genai.Client]:
-    api_key = os.getenv("GEMINI_API_KEY")
+    api_key = config.usable_api_key("GEMINI_API_KEY")
     if not api_key:
         return None
     return genai.Client(api_key=api_key)
@@ -84,10 +84,13 @@ async def generate_gemini_response(
             for attempt_index in range(config.GEMINI_MAX_RETRIES):
                 attempt = attempt_index + 1
                 try:
-                    response = await client.aio.models.generate_content(
-                        model=model_name,
-                        contents=prompt,
-                        config=generated_config,
+                    response = await asyncio.wait_for(
+                        client.aio.models.generate_content(
+                            model=model_name,
+                            contents=prompt,
+                            config=generated_config,
+                        ),
+                        timeout=config.GEMINI_TIMEOUT,
                     )
                 except ClientError as err:
                     code = getattr(err, "code", None)

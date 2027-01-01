@@ -34,6 +34,29 @@ def _env_int(name: str, default: int) -> int:
         return default
 
 
+def usable_api_key(env_var: str) -> str | None:
+    """Return an API key if it is present and not an example placeholder."""
+    raw = os.getenv(env_var, "").strip()
+    if not raw:
+        return None
+    lowered = raw.lower()
+    if lowered.startswith("your_") or lowered in {
+        "changeme",
+        "placeholder",
+        "none",
+        "null",
+    }:
+        return None
+    return raw
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.getenv(name)
+    if raw is None:
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
 def _env_list(name: str, default: list[str]) -> list[str]:
     raw = os.getenv(name)
     if not raw:
@@ -99,22 +122,50 @@ NOMINATIM_USER_AGENT: str = os.getenv(
     "WeatherGPT/1.0 (https://github.com/weathergpt-app/weather-capstone)",
 )
 
+# Trust X-Forwarded-For / X-Real-IP when deployed behind a reverse proxy
+# (Render, Vercel, nginx). Set false if clients connect directly.
+TRUST_PROXY_HEADERS: bool = _env_bool("TRUST_PROXY_HEADERS", True)
+
+# Optional regex for allowed origins (e.g. Vercel preview deployments).
+# Keep exact origins in CORS_ORIGINS; an empty value disables regex matching.
+CORS_ORIGIN_REGEX: str = os.getenv(
+    "CORS_ORIGIN_REGEX",
+    r"https://[a-z0-9-]+\.vercel\.app",
+)
+
 # ---------------------------------------------------------------------------
-# Gemini / LLM
+# Gemini / OpenRouter (optional: chat has a rule-based fallback without keys)
 # ---------------------------------------------------------------------------
 GEMINI_MODELS: list[str] = _env_list(
     "GEMINI_MODELS",
     ["gemini-3.5-flash-lite"],
 )
 GEMINI_MAX_RETRIES: int = _env_int("GEMINI_MAX_RETRIES", 3)
-GEMINI_TIMEOUT: float = _env_float("GEMINI_TIMEOUT", 45.0)
+GEMINI_TIMEOUT: float = _env_float("GEMINI_TIMEOUT", 20.0)
 MAX_GEMINI_CONCURRENCY: int = _env_int("MAX_GEMINI_CONCURRENCY", 5)
+
+OPENROUTER_MODELS: list[str] = _env_list(
+    "OPENROUTER_MODELS",
+    [
+        "openrouter/auto",
+        "meta-llama/llama-3.3-70b-instruct",
+        "qwen/qwen-2.5-coder-32b-instruct",
+    ],
+)
+OPENROUTER_TIMEOUT: float = _env_float("OPENROUTER_TIMEOUT", 15.0)
+OPENROUTER_MAX_RETRIES: int = _env_int("OPENROUTER_MAX_RETRIES", 2)
+
+# Hard wall-clock budgets for the optional LLM path. The deterministic
+# composer always remains available if these time out.
+LLM_TOTAL_TIMEOUT: float = _env_float("LLM_TOTAL_TIMEOUT", 25.0)
+INTENT_LLM_TIMEOUT: float = _env_float("INTENT_LLM_TIMEOUT", 8.0)
 
 # ---------------------------------------------------------------------------
 # Chat request validation
 # ---------------------------------------------------------------------------
 MAX_CHAT_MESSAGE_LENGTH: int = _env_int("MAX_CHAT_MESSAGE_LENGTH", 4000)
 MAX_CHAT_HISTORY: int = _env_int("MAX_CHAT_HISTORY", 20)
+MAX_CITY_QUERY_LENGTH: int = _env_int("MAX_CITY_QUERY_LENGTH", 200)
 
 
 def setup_logging(level: int = logging.INFO) -> None:

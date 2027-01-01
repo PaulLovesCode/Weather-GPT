@@ -35,6 +35,10 @@ class MemoryCache:
         self._inflight: dict[str, asyncio.Future] = {}
         self._lock = asyncio.Lock()
 
+    def clear(self) -> None:
+        self._store.clear()
+        self._inflight.clear()
+
     async def get_fresh(self, key: str, ttl: float) -> Any | None:
         entry = self._store.get(key)
         if entry is None:
