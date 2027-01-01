@@ -41,26 +41,33 @@ export class ErrorBoundary extends Component<Props, State> {
       }
 
       return (
-        <div className="min-h-screen flex items-center justify-center p-4 bg-slate-950 text-slate-100">
-          <div className="max-w-md w-full glass-panel rounded-3xl p-8 text-center space-y-4 border border-rose-500/30">
-            <div className="w-14 h-14 mx-auto rounded-2xl bg-rose-500/10 border border-rose-500/20 flex items-center justify-center text-rose-400">
-              <AlertTriangle className="w-7 h-7" />
+        <div className="flex min-h-screen items-center justify-center bg-ink p-4 text-paper">
+          <div className="w-full max-w-md space-y-4 rounded-xl border border-line bg-shell p-8 text-center">
+            <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-lg border border-line text-alert">
+              <AlertTriangle className="h-5 w-5" aria-hidden="true" />
             </div>
-            <h2 className="text-xl font-bold text-white">Something went wrong</h2>
-            <p className="text-xs text-slate-400 leading-relaxed">
-              An unexpected interface error occurred. You can safely refresh the telemetry feed.
+            <h2 className="text-lg font-semibold text-paper">
+              We couldn&apos;t show the weather
+            </h2>
+            <p className="text-sm leading-relaxed text-mist">
+              The page ran into a problem. Reload to try again.
             </p>
             {this.state.error?.message && (
-              <div className="p-3 rounded-xl bg-slate-900/60 border border-slate-800 text-[11px] text-rose-300 font-mono text-left overflow-x-auto">
-                {this.state.error.message}
-              </div>
+              <details className="text-left text-sm text-mist">
+                <summary className="cursor-pointer select-none py-1">
+                  Technical details
+                </summary>
+                <pre className="mt-2 overflow-x-auto rounded-lg border border-line bg-ink p-3 font-mono text-xs text-alert">
+                  {this.state.error.message}
+                </pre>
+              </details>
             )}
             <button
               onClick={this.handleReset}
-              className="w-full py-2.5 px-4 rounded-xl bg-sky-500 hover:bg-sky-400 text-white font-semibold text-xs transition-colors flex items-center justify-center gap-2"
+              className="flex min-h-11 w-full items-center justify-center gap-2 rounded-lg bg-paper px-4 py-2.5 text-sm font-medium text-ink transition-colors hover:bg-white"
             >
-              <RefreshCw className="w-4 h-4" />
-              Reload Application
+              <RefreshCw className="h-4 w-4" aria-hidden="true" />
+              Reload page
             </button>
           </div>
         </div>

@@ -219,9 +219,12 @@ export function SkyScene({ condition, isNight: propIsNight }: SkySceneProps) {
 
     const vertex = new THREE.Vector3();
     let flashIntensity = 0;
+    const prefersReducedMotion = window.matchMedia(
+      "(prefers-reduced-motion: reduce)"
+    ).matches;
 
-    const animate = () => {
-      const t = performance.now() / 1000;
+    const renderFrame = (nowSeconds: number) => {
+      const t = prefersReducedMotion ? 0 : nowSeconds;
 
       const tod = getTimeOfDay();
       const isNight =
@@ -282,13 +285,25 @@ export function SkyScene({ condition, isNight: propIsNight }: SkySceneProps) {
       }
 
       renderer.render(scene, camera);
+    };
+
+    const animate = () => {
+      renderFrame(performance.now() / 1000);
       frameRequestId = requestAnimationFrame(animate);
     };
 
-    let frameRequestId = requestAnimationFrame(animate);
+    let frameRequestId = 0;
+    if (prefersReducedMotion) {
+      renderFrame(performance.now() / 1000);
+    } else {
+      frameRequestId = requestAnimationFrame(animate);
+    }
 
     const handleResize = () => {
       renderer.setSize(window.innerWidth, window.innerHeight);
+      if (prefersReducedMotion) {
+        renderFrame(performance.now() / 1000);
+      }
     };
     window.addEventListener("resize", handleResize);
 

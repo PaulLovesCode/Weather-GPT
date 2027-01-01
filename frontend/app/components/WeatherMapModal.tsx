@@ -4,9 +4,15 @@ import { useEffect, useRef, useState } from "react";
 import L from "leaflet";
 import "leaflet/dist/leaflet.css";
 import { motion } from "framer-motion";
-import { X, Layers, MapPin, Loader2 } from "lucide-react";
+import { X, Layers } from "lucide-react";
 import { fetchCurrentAndForecastByCoords } from "../utils/api";
 import { WeatherUnit, WeatherData } from "../types/weather";
+import {
+  compassWord,
+  convertTemp,
+  convertWindSpeed,
+  describeCondition,
+} from "../utils/weather";
 
 interface WeatherMapModalProps {
   unit: WeatherUnit;
@@ -44,6 +50,28 @@ function gridStepForZoom(zoom: number): number {
   return 0.2;
 }
 
+function escapeHtml(value: string): string {
+  return value.replace(/[&<>"']/g, (char) => {
+    const map: Record<string, string> = {
+      "&": "&amp;",
+      "<": "&lt;",
+      ">": "&gt;",
+      '"': "&quot;",
+      "'": "&#39;",
+    };
+    return map[char];
+  });
+}
+
+function formatTemp(celsius: number, unit: WeatherUnit): string {
+  return `${convertTemp(celsius, unit)}°${unit}`;
+}
+
+function formatWind(kmh: number, unit: WeatherUnit): string {
+  const wind = convertWindSpeed(kmh, unit);
+  return `${Math.round(wind.value)} ${wind.label}`;
+}
+
 function tempColor(temp: number): string {
   if (temp <= -20) return "#38006d";
   if (temp <= -10) return "#2b4aed";
@@ -67,41 +95,33 @@ function windSpeedColor(kmh: number): string {
 function buildWindHtml(dirDeg: number, color: string): string {
   const rot = dirDeg > 180 ? dirDeg - 360 : dirDeg;
   return `
-    <span style="display:inline-block;transform:rotate(${rot}deg);color:${color};font-size:15px;line-height:1;text-shadow:0 0 2px rgba(255,255,255,0.9)">
+    <span style="display:inline-block;transform:rotate(${rot}deg);color:${color};font-size:15px;line-height:1;text-shadow:0 0 2px rgba(0,0,0,0.8)">
       ↑
     </span>
   `;
 }
 
 function buildWeatherPopupHtml(weather: WeatherData, unit: WeatherUnit): string {
-  const loc = weather.location || {};
-  const c = weather.weather || {};
-  const displayUnit = unit === "F" ? "°F" : "°C";
-  const displayTemp =
-    unit === "F"
-      ? Math.round((c.temperature * 9) / 5 + 32)
-      : Math.round(c.temperature);
+  const loc = weather.location;
+  const c = weather.weather;
   const place = [loc.name, loc.admin1, loc.country].filter(Boolean).join(", ");
   return `
-    <div style="min-width:180px;font-family:system-ui,sans-serif;color:#0f172a">
-      <div style="font-weight:700;font-size:14px;display:flex;align-items:center;gap:4px">
-        <span style="color:#0284c7">●</span> ${place || "Selected location"}
-      </div>
-      <div style="display:flex;align-items:baseline;gap:6px;margin-top:4px">
-        <span style="font-size:24px;font-weight:800;line-height:1">${displayTemp}${displayUnit}</span>
-        <span style="font-size:12px;color:#475569">${c.condition || "Conditions incoming"}</span>
-      </div>
-      <div style="font-size:11px;color:#475569;margin-top:6px;display:grid;gap:2px">
-        <span>🌡 Feels like ${
-          unit === "F"
-            ? Math.round((c.feels_like * 9) / 5 + 32) + "°F"
-            : Math.round(c.feels_like) + "°C"
-        }</span>
-        <span>💧 Humidity ${c.humidity ?? "—"}% &nbsp;·&nbsp; 🌬 ${Math.round(c.wind_speed ?? 0)} km/h</span>
-      </div>
-      <div id="map-popup-action" style="margin-top:10px">
-        <span style="display:inline-block;padding:6px 12px;background:#0284c7;color:#fff;border-radius:10px;font-size:11px;font-weight:600">Open in app</span>
-      </div>
+    <div class="wm-popup">
+      <p class="wm-popup__place">${escapeHtml(place || "Selected location")}</p>
+      <p class="wm-popup__temp">
+        <strong>${formatTemp(c.temperature, unit)}</strong>
+        <span class="wm-popup__cond">${escapeHtml(describeCondition(c.condition) || "Current conditions")}</span>
+      </p>
+      <dl class="wm-popup__rows">
+        <div><dt>Feels like</dt><dd>${formatTemp(c.feels_like, unit)}</dd></div>
+        <div><dt>Humidity</dt><dd>${c.humidity ?? "—"}%</dd></div>
+        <div><dt>Wind</dt><dd>${formatWind(c.wind_speed ?? 0, unit)}${
+          c.wind_direction != null
+            ? ` from the ${compassWord(c.wind_direction)}`
+            : ""
+        }</dd></div>
+      </dl>
+      <button class="wm-popup__action" type="button">Show this location</button>
     </div>
   `;
 }
@@ -113,6 +133,8 @@ export function WeatherMapModal({
   onSelectLocation,
 }: WeatherMapModalProps) {
   const mapRef = useRef<HTMLDivElement | null>(null);
+  const modalRef = useRef<HTMLDivElement | null>(null);
+  const closeButtonRef = useRef<HTMLButtonElement | null>(null);
   const leafletMapRef = useRef<L.Map | null>(null);
   const baseLayerRef = useRef<L.TileLayer | null>(null);
   const satelliteLayerRef = useRef<L.TileLayer | null>(null);
@@ -125,13 +147,71 @@ export function WeatherMapModal({
   const [overlay, setOverlayState] = useState<OverlayKey>("temperature");
   const [baseMap, setBaseMapState] = useState<BaseMapKey>("streets");
   const propsRef = useRef({ unit, initialCoords, onClose, onSelectLocation });
+  const onCloseRef = useRef(onClose);
 
   useEffect(() => {
     propsRef.current = { unit, initialCoords, onClose, onSelectLocation };
+    onCloseRef.current = onClose;
   });
 
   const fetchGridRef = useRef<((overlay?: OverlayKey) => void) | null>(null);
   const debounceRef = useRef<number | null>(null);
+
+  // Dialog behavior: scroll lock, focus trap, Escape to close
+  useEffect(() => {
+    const previousActive = document.activeElement as HTMLElement | null;
+    document.body.style.overflow = "hidden";
+    const focusTimer = window.setTimeout(
+      () => closeButtonRef.current?.focus(),
+      50
+    );
+
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onCloseRef.current();
+        return;
+      }
+
+      if (e.key !== "Tab") return;
+      const container = modalRef.current;
+      if (!container) return;
+
+      const focusable = Array.from(
+        container.querySelectorAll<HTMLElement>(
+          'a[href], button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])'
+        )
+      ).filter((el) => el.offsetParent !== null);
+
+      if (focusable.length === 0) {
+        e.preventDefault();
+        return;
+      }
+
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const active = document.activeElement;
+
+      if (e.shiftKey) {
+        if (active === first || !container.contains(active)) {
+          e.preventDefault();
+          last.focus();
+        }
+      } else if (active === last || !container.contains(active)) {
+        e.preventDefault();
+        first.focus();
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+
+    return () => {
+      window.clearTimeout(focusTimer);
+      window.removeEventListener("keydown", handleKeyDown);
+      document.body.style.overflow = "";
+      previousActive?.focus?.();
+    };
+  }, []);
 
   // Initialize the Leaflet map once
   useEffect(() => {
@@ -152,14 +232,11 @@ export function WeatherMapModal({
       { maxZoom: 19, attribution: OSM_ATTRIBUTION }
     ).addTo(map);
 
-    const rainLayer = L.tileLayer(
-      "",
-      {
-        opacity: 0.65,
-        attribution: RAINVIEWER_ATTRIBUTION,
-        maxZoom: 16,
-      }
-    );
+    const rainLayer = L.tileLayer("", {
+      opacity: 0.65,
+      attribution: RAINVIEWER_ATTRIBUTION,
+      maxZoom: 16,
+    });
 
     const tempGroup = L.layerGroup().addTo(map);
     const windGroup = L.layerGroup();
@@ -180,12 +257,13 @@ export function WeatherMapModal({
 
     const renderGrid = (points: GridPoint[]) => {
       clearOverlays();
-      const overlay = stateRef.current.overlay;
+      const activeOverlay = stateRef.current.overlay;
+      const activeUnit = propsRef.current.unit;
 
-      if (overlay === "rain") return;
+      if (activeOverlay === "rain") return;
 
       points.forEach((p) => {
-        if (overlay === "temperature") {
+        if (activeOverlay === "temperature") {
           const marker = L.circleMarker([p.lat, p.lon], {
             radius: 5,
             color: tempColor(p.temp),
@@ -193,10 +271,10 @@ export function WeatherMapModal({
             fillColor: tempColor(p.temp),
             fillOpacity: 0.55,
           }).bindTooltip(
-            `<b>${Math.round(p.temp)}°C</b> · ${p.lat.toFixed(2)}, ${p.lon.toFixed(2)}`
+            `<b>${formatTemp(p.temp, activeUnit)}</b>`
           );
           tempGroup.addLayer(marker);
-        } else if (overlay === "wind") {
+        } else if (activeOverlay === "wind") {
           const color = windSpeedColor(p.windSpeed);
           const icon = L.divIcon({
             className: "wm-wind-icon",
@@ -204,8 +282,11 @@ export function WeatherMapModal({
             iconSize: [16, 16],
             iconAnchor: [8, 8],
           });
-          const marker = L.marker([p.lat, p.lon], { interactive: false, icon }).bindTooltip(
-            `<b>${Math.round(p.windSpeed)} km/h</b> at ${Math.round(p.windDir)}°`
+          const marker = L.marker([p.lat, p.lon], {
+            interactive: false,
+            icon,
+          }).bindTooltip(
+            `<b>${formatWind(p.windSpeed, activeUnit)}</b> from the ${compassWord(p.windDir)}`
           );
           windGroup.addLayer(marker);
         }
@@ -213,8 +294,8 @@ export function WeatherMapModal({
     };
 
     const fetchGrid = async () => {
-      const overlay = stateRef.current.overlay;
-      if (overlay === "rain") {
+      const activeOverlay = stateRef.current.overlay;
+      if (activeOverlay === "rain") {
         clearOverlays();
         return;
       }
@@ -225,8 +306,22 @@ export function WeatherMapModal({
       const lons: number[] = [];
 
       const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
-      const latIdx = Math.max(4, Math.min(28, Math.round(bounds.getNorth() / step) - Math.round(bounds.getSouth() / step)));
-      const lonIdx = Math.max(4, Math.min(40, Math.round(bounds.getEast() / step) - Math.round(bounds.getWest() / step)));
+      const latIdx = Math.max(
+        4,
+        Math.min(
+          28,
+          Math.round(bounds.getNorth() / step) -
+            Math.round(bounds.getSouth() / step)
+        )
+      );
+      const lonIdx = Math.max(
+        4,
+        Math.min(
+          40,
+          Math.round(bounds.getEast() / step) -
+            Math.round(bounds.getWest() / step)
+        )
+      );
       const maxPoints = 480;
 
       for (let i = 0; i <= latIdx; i++) {
@@ -286,7 +381,7 @@ export function WeatherMapModal({
       }
       const icon = L.divIcon({
         className: "wm-pin-icon",
-        html: '<span style="display:flex;width:34px;height:34px;align-items:center;justify-content:center;background:#0284c7;color:#fff;border-radius:50%;border:2px solid #fff;box-shadow:0 2px 8px rgba(2,6,23,0.4)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 21s-7-5.3-7-11a7 7 0 0 1 14 0c0 5.7-7 11-7 11z"/><circle cx="12" cy="10" r="2.6"/></svg></span>',
+        html: '<span style="display:flex;width:34px;height:34px;align-items:center;justify-content:center;background:#F2B24C;color:#0B1013;border-radius:50%;border:2px solid #0B1013;box-shadow:0 2px 10px rgba(0,0,0,0.45)"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 21s-7-5.3-7-11a7 7 0 0 1 14 0c0 5.7-7 11-7 11z"/><circle cx="12" cy="10" r="2.6"/></svg></span>',
         iconSize: [34, 34],
         iconAnchor: [17, 34],
       });
@@ -294,41 +389,33 @@ export function WeatherMapModal({
       marker.addTo(map);
       clickMarkerRef.current = marker;
 
-      let popup: L.Popup | null = null;
-      popup = L.popup({ maxWidth: 300, closeButton: true, autoClose: false })
+      const popup = L.popup({ maxWidth: 300, closeButton: true, autoClose: false })
         .setLatLng([lat, lng])
         .setContent(
-          `<div style="padding:14px;color:#0f172a;font-family:system-ui,sans-serif;text-align:center">
-            <div style="display:inline-flex;align-items:center;justify-content:center;width:30px;height:30px;border-radius:10px;background:#0284c7;color:#fff;margin:0 auto 8px">
-              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0z"/><path d="M12 8v4l3 2"/></svg>
-            </div>
-            <div style="font-size:12px;color:#475569">Fetching live weather…</div>
-          </div>`
+          '<div class="wm-popup"><p class="wm-popup__loading">Loading weather…</p></div>'
         )
         .addTo(map);
 
       try {
         const { weather } = await fetchCurrentAndForecastByCoords(lat, lng);
         const content = buildWeatherPopupHtml(weather, propsRef.current.unit);
-        popup
-          .setLatLng([lat, lng])
-          .setContent(content);
+        popup.setLatLng([lat, lng]).setContent(content);
         popup.update();
 
-        // Delegate "Open in app" clicks
         window.setTimeout(() => {
-          const action = document.getElementById("map-popup-action");
-          if (action) {
-            action.onclick = () => {
-              propsRef.current.onClose();
-              propsRef.current.onSelectLocation(lat, lng);
-            };
-          }
+          const action = popup
+            .getElement()
+            ?.querySelector<HTMLButtonElement>(".wm-popup__action");
+          if (!action) return;
+          action.addEventListener("click", () => {
+            propsRef.current.onClose();
+            propsRef.current.onSelectLocation(lat, lng);
+          });
         }, 0);
       } catch (err) {
         console.error("Weather popup fetch error:", err);
         popup.setContent(
-          '<div style="padding:14px;color:#ef4444;font-size:12px">Could not load weather for this location.</div>'
+          '<div class="wm-popup"><p class="wm-popup__error">We couldn&#39;t load the weather for this spot. Try again.</p></div>'
         );
         popup.update();
       }
@@ -343,7 +430,10 @@ export function WeatherMapModal({
         );
         if (!res.ok) throw new Error("RainViewer request failed");
         const data = await res.json();
-        const frames = [...(data?.radar?.past || []), ...(data?.radar?.nowcast || [])];
+        const frames = [
+          ...(data?.radar?.past || []),
+          ...(data?.radar?.nowcast || []),
+        ];
         if (frames.length > 0) {
           const latest = frames[frames.length - 1];
           rainLayer.setUrl(
@@ -364,16 +454,16 @@ export function WeatherMapModal({
   }, []);
 
   // Toggle overlays / base maps (React state drives button highlight + labels)
-  const setOverlay = (overlay: OverlayKey) => {
-    stateRef.current.overlay = overlay;
-    setOverlayState(overlay);
+  const setOverlay = (nextOverlay: OverlayKey) => {
+    stateRef.current.overlay = nextOverlay;
+    setOverlayState(nextOverlay);
     const map = leafletMapRef.current;
     if (!map) return;
 
     const tempGroup = tempGroupRef.current!;
     const windGroup = windGroupRef.current!;
 
-    if (overlay === "rain") {
+    if (nextOverlay === "rain") {
       map.removeLayer(tempGroup);
       map.removeLayer(windGroup);
       if (rainLayerRef.current && !map.hasLayer(rainLayerRef.current)) {
@@ -406,93 +496,148 @@ export function WeatherMapModal({
     }
   };
 
+  const baseMapButtons: { key: BaseMapKey; label: string }[] = [
+    { key: "streets", label: "Streets" },
+    { key: "satellite", label: "Satellite" },
+  ];
+
   const overlayButtons: { key: OverlayKey; label: string }[] = [
     { key: "temperature", label: "Temperature" },
     { key: "wind", label: "Wind" },
     { key: "rain", label: "Rain radar" },
   ];
 
+  const segmentClass = (isActive: boolean) =>
+    `h-11 shrink-0 whitespace-nowrap rounded-md px-3.5 text-sm font-medium transition-colors ${
+      isActive ? "bg-paper text-ink" : "text-mist hover:text-paper"
+    }`;
+
   return (
     <motion.div
+      ref={modalRef}
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="weather-map-title"
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
       transition={{ duration: 0.2 }}
-      className="fixed inset-0 z-[60] bg-slate-950/95 backdrop-blur-sm flex flex-col"
+      className="fixed inset-0 z-[60] flex flex-col bg-ink"
     >
-      <div className="relative z-10 flex items-center justify-between gap-3 p-3 sm:p-4 bg-slate-900/90 border-b border-slate-800 backdrop-blur-xl">
-        <div className="flex items-center gap-2 min-w-0">
-          <div className="p-2 rounded-xl bg-gradient-to-br from-sky-500 to-blue-600 text-white shrink-0">
-            <Layers className="w-4 h-4" />
+      <div className="relative z-10 flex items-center justify-between gap-3 border-b border-line bg-shell px-4 py-3 sm:px-5">
+        <div className="flex min-w-0 items-center gap-3">
+          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-line text-mist">
+            <Layers className="h-4 w-4" aria-hidden="true" />
           </div>
           <div className="min-w-0">
-            <h2 className="text-sm font-bold text-white truncate">
-              Interactive Weather Map
+            <h2
+              id="weather-map-title"
+              className="text-base font-semibold text-paper"
+            >
+              Weather map
             </h2>
-            <p className="text-[11px] text-slate-400 truncate">
-              Tap any location to see its live conditions
+            <p className="text-sm text-mist">
+              Tap anywhere on the map to see the weather there.
             </p>
           </div>
         </div>
 
         <button
+          ref={closeButtonRef}
+          type="button"
           onClick={onClose}
           aria-label="Close weather map"
-          className="p-2.5 rounded-xl glass-panel-interactive text-slate-300 hover:text-white shrink-0"
+          className="flex h-11 w-11 shrink-0 items-center justify-center rounded-lg border border-line text-mist transition-colors hover:bg-white/5 hover:text-paper"
         >
-          <X className="w-5 h-5" />
+          <X className="h-5 w-5" aria-hidden="true" />
         </button>
       </div>
 
-      {/* Layer control toolbar */}
-      <div className="relative z-10 flex flex-wrap items-center gap-2 px-3 py-2 bg-slate-900/90 border-b border-slate-800 backdrop-blur-xl">
-        <div className="flex items-center gap-1.5 p-1 rounded-xl glass-panel">
-          {(["streets", "satellite"] as BaseMapKey[]).map((b) => (
-            <button
-              key={b}
-              onClick={() => setBaseMap(b)}
-              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold capitalize transition-all ${
-                baseMap === b
-                  ? "bg-sky-500 text-white"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              {b}
-            </button>
-          ))}
+      {/* Layer controls */}
+      <div className="relative z-10 flex flex-col gap-2 overflow-x-auto border-b border-line bg-shell px-4 py-3 sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-5 sm:px-5">
+        <div className="flex shrink-0 items-center gap-2">
+          <span
+            id="map-style-label"
+            className="w-12 shrink-0 text-sm text-mist"
+          >
+            Map
+          </span>
+          <div
+            role="group"
+            aria-labelledby="map-style-label"
+            className="flex shrink-0 items-center gap-0.5 rounded-lg border border-line bg-ink p-0.5"
+          >
+            {baseMapButtons.map((base) => (
+              <button
+                key={base.key}
+                type="button"
+                onClick={() => setBaseMap(base.key)}
+                aria-pressed={baseMap === base.key}
+                className={segmentClass(baseMap === base.key)}
+              >
+                {base.label}
+              </button>
+            ))}
+          </div>
         </div>
-        <div className="flex items-center gap-1.5 p-1 rounded-xl glass-panel flex-wrap">
-          {overlayButtons.map((o) => (
-            <button
-              key={o.key}
-              onClick={() => setOverlay(o.key)}
-              className={`px-2.5 py-1 rounded-lg text-[11px] font-semibold transition-all ${
-                overlay === o.key
-                  ? "bg-sky-500 text-white"
-                  : "text-slate-400 hover:text-slate-200"
-              }`}
-            >
-              {o.label}
-            </button>
-          ))}
+
+        <div className="flex shrink-0 items-center gap-2">
+          <span
+            id="weather-layer-label"
+            className="w-12 shrink-0 text-sm text-mist"
+          >
+            Show
+          </span>
+          <div
+            role="group"
+            aria-labelledby="weather-layer-label"
+            className="flex shrink-0 items-center gap-0.5 rounded-lg border border-line bg-ink p-0.5"
+          >
+            {overlayButtons.map((o) => (
+              <button
+                key={o.key}
+                type="button"
+                onClick={() => setOverlay(o.key)}
+                aria-pressed={overlay === o.key}
+                className={segmentClass(overlay === o.key)}
+              >
+                {o.label}
+              </button>
+            ))}
+          </div>
         </div>
       </div>
 
       {/* Leaflet map */}
-      <div className="relative flex-1 min-h-0">
+      <div className="relative min-h-0 flex-1">
         <div ref={mapRef} className="absolute inset-0 h-full w-full" />
-        <Loader2
-          className="absolute bottom-3 right-3 z-[500] w-5 h-5 text-sky-400 animate-spin"
-          style={{ display: "none" }}
-          data-wm-spinner
-        />
-        <div className="absolute bottom-3 left-3 z-[500] flex items-center gap-1.5 text-[10px] text-slate-300 bg-slate-900/80 rounded-lg px-2.5 py-1.5 backdrop-blur-sm">
-          <MapPin className="w-3 h-3 text-sky-400" />
-          Tap map to load weather · drag to explore
-          {overlay !== "rain" && (
-            <span className="text-slate-500">· {overlayButtons.find((o) => o.key === overlay)?.label}</span>
-          )}
-        </div>
+
+        {overlay !== "rain" && (
+          <div className="pointer-events-none absolute right-3 top-3 z-[500] rounded-md border border-line bg-ink/90 px-3 py-2 text-xs text-mist backdrop-blur-sm">
+            {overlay === "temperature" ? (
+              <div className="flex items-center gap-2">
+                <span>Cold</span>
+                <span
+                  aria-hidden="true"
+                  className="wm-legend-temp h-1.5 w-24 rounded-full"
+                />
+                <span>Hot</span>
+              </div>
+            ) : (
+              <div className="space-y-1">
+                <div className="flex items-center gap-2">
+                  <span>Calm</span>
+                  <span
+                    aria-hidden="true"
+                    className="wm-legend-wind h-1.5 w-24 rounded-full"
+                  />
+                  <span>Strong</span>
+                </div>
+                <p className="text-center">Arrows show wind</p>
+              </div>
+            )}
+          </div>
+        )}
       </div>
     </motion.div>
   );

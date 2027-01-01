@@ -1,10 +1,17 @@
 "use client";
 
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { Calendar, Clock, CloudRain, Wind, ChevronRight, Sparkles } from "lucide-react";
+import { CloudRain, ChevronDown } from "lucide-react";
 import { ForecastDay, HourlyPoint, WeatherUnit } from "../types/weather";
-import { convertTemp, getWeatherIconComponent } from "../utils/weather";
+import {
+  convertPrecipitation,
+  convertTemp,
+  convertWindSpeed,
+  describeCondition,
+  formatHourLabel,
+  getWeatherIconComponent,
+} from "../utils/weather";
 
 interface ForecastSectionProps {
   forecast: ForecastDay[];
@@ -12,71 +19,104 @@ interface ForecastSectionProps {
   unit: WeatherUnit;
 }
 
+type TabKey = "daily" | "hourly";
+
+const TABS: { key: TabKey; label: string }[] = [
+  { key: "daily", label: "7-day forecast" },
+  { key: "hourly", label: "Hour by hour" },
+];
+
 export function ForecastSection({
   forecast,
   hourly = [],
   unit,
 }: ForecastSectionProps) {
-  const [activeTab, setActiveTab] = useState<"daily" | "hourly">("daily");
-  const [selectedDayIndex, setSelectedDayIndex] = useState<number | null>(0);
+  const [activeTab, setActiveTab] = useState<TabKey>("daily");
+  const [selectedDayIndex, setSelectedDayIndex] = useState<number | null>(null);
+  const tabRefs = useRef<Array<HTMLButtonElement | null>>([]);
 
-  // Calculate total min/max for relative temperature bar range rendering
-  const globalMin = forecast.length
-    ? Math.min(...forecast.map((f) => f.temperature_min), 0)
-    : 0;
-  const globalMax = forecast.length
-    ? Math.max(...forecast.map((f) => f.temperature_max), 35)
-    : 35;
-  const range = Math.max(1, globalMax - globalMin);
+  const temps = forecast.flatMap((day) => [
+    day.temperature_min,
+    day.temperature_max,
+  ]);
+  const dataMin = temps.length ? Math.min(...temps) : 0;
+  const dataMax = temps.length ? Math.max(...temps) : 0;
+  const pad = Math.max(1, (dataMax - dataMin) * 0.08);
+  const scaleMin = dataMin - pad;
+  const scaleMax = dataMax + pad;
+  const range = Math.max(1, scaleMax - scaleMin);
+
+  const handleTabKeyDown = (
+    e: React.KeyboardEvent<HTMLButtonElement>,
+    index: number
+  ) => {
+    if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+    e.preventDefault();
+    const direction = e.key === "ArrowRight" ? 1 : -1;
+    const nextIndex = (index + direction + TABS.length) % TABS.length;
+    setActiveTab(TABS[nextIndex].key);
+    tabRefs.current[nextIndex]?.focus();
+  };
 
   return (
-    <div className="w-full space-y-4">
-      {/* Tab Controls Header */}
-      <div className="flex items-center justify-between">
-        <div className="flex items-center gap-2 p-1 rounded-2xl glass-panel">
-          <button
-            onClick={() => setActiveTab("daily")}
-            className={`flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold transition-all ${
-              activeTab === "daily"
-                ? "bg-sky-500 text-white shadow-md shadow-sky-500/25"
-                : "text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <Calendar className="w-3.5 h-3.5" /> 7-Day Forecast
-          </button>
-          <button
-            onClick={() => setActiveTab("hourly")}
-            className={`flex items-center gap-1.5 px-4 py-2 rounded-xl text-xs font-bold transition-all ${
-              activeTab === "hourly"
-                ? "bg-sky-500 text-white shadow-md shadow-sky-500/25"
-                : "text-slate-400 hover:text-slate-200"
-            }`}
-          >
-            <Clock className="w-3.5 h-3.5" /> Hourly Breakdown
-          </button>
-        </div>
-
-        <span className="text-xs text-slate-400 font-medium hidden sm:inline-flex items-center gap-1">
-          <Sparkles className="w-3.5 h-3.5 text-sky-400" /> Dynamic climate telemetry
-        </span>
+    <section aria-label="Forecast" className="relative z-10 space-y-4">
+      <div
+        role="tablist"
+        aria-label="Forecast view"
+        className="flex gap-6 border-b border-line"
+      >
+        {TABS.map((tab, index) => {
+          const isActive = activeTab === tab.key;
+          return (
+            <button
+              key={tab.key}
+              ref={(el) => {
+                tabRefs.current[index] = el;
+              }}
+              type="button"
+              role="tab"
+              id={`forecast-tab-${tab.key}`}
+              aria-selected={isActive}
+              aria-controls={`forecast-panel-${tab.key}`}
+              tabIndex={isActive ? 0 : -1}
+              onClick={() => setActiveTab(tab.key)}
+              onKeyDown={(e) => handleTabKeyDown(e, index)}
+              className={`relative inline-flex min-h-11 items-center pb-2 pt-1 text-sm font-medium transition-colors sm:text-base ${
+                isActive ? "text-paper" : "text-mist hover:text-paper"
+              }`}
+            >
+              {tab.label}
+              {isActive && (
+                <span
+                  aria-hidden="true"
+                  className="absolute inset-x-0 -bottom-px h-0.5 bg-beacon"
+                />
+              )}
+            </button>
+          );
+        })}
       </div>
 
-      {/* Tab Body */}
-      <AnimatePresence mode="wait">
+      <AnimatePresence mode="wait" initial={false}>
         {activeTab === "daily" ? (
           <motion.div
             key="daily"
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -10 }}
-            transition={{ duration: 0.3 }}
-            className="grid grid-cols-1 gap-2.5"
+            role="tabpanel"
+            id="forecast-panel-daily"
+            aria-labelledby="forecast-tab-daily"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.18 }}
+            className="overflow-hidden rounded-xl border border-line bg-shell/50"
           >
             {forecast.map((day, idx) => {
               const dayDate = new Date(day.date);
               const dayName =
                 idx === 0
                   ? "Today"
+                  : idx === 1
+                  ? "Tomorrow"
                   : dayDate.toLocaleDateString("en-US", { weekday: "short" });
               const dateFormatted = dayDate.toLocaleDateString("en-US", {
                 month: "short",
@@ -84,145 +124,200 @@ export function ForecastSection({
               });
 
               const isSelected = selectedDayIndex === idx;
-
+              const detailsId = `forecast-details-${idx}`;
               const minTempConverted = convertTemp(day.temperature_min, unit);
               const maxTempConverted = convertTemp(day.temperature_max, unit);
+              const windMax = convertWindSpeed(day.wind_speed_max, unit);
+              const rainfall = convertPrecipitation(day.precipitation, unit);
+              const condition = describeCondition(day.condition);
 
-              const leftPercent = ((day.temperature_min - globalMin) / range) * 100;
-              const widthPercent =
-                ((day.temperature_max - day.temperature_min) / range) * 100;
+              const leftPercent = Math.max(
+                0,
+                Math.min(
+                  100,
+                  ((day.temperature_min - scaleMin) / range) * 100
+                )
+              );
+              const widthPercent = Math.max(
+                2,
+                Math.min(
+                  100 - leftPercent,
+                  ((day.temperature_max - day.temperature_min) / range) * 100
+                )
+              );
 
               return (
-                <motion.div
+                <div
                   key={day.date}
-                  whileHover={{ scale: 1.01, x: 2 }}
-                  onClick={() => setSelectedDayIndex(isSelected ? null : idx)}
-                  className={`rounded-2xl p-4 cursor-pointer transition-all duration-300 ${
-                    isSelected
-                      ? "bg-slate-800/90 border border-sky-500/40 shadow-lg shadow-sky-500/10"
-                      : "glass-panel-interactive"
-                  }`}
+                  className="border-b border-line last:border-b-0"
                 >
-                  <div className="flex items-center justify-between gap-4">
-                    {/* Day & Icon */}
-                    <div className="flex items-center gap-3 w-36 shrink-0">
-                      <div className="p-2 rounded-xl bg-slate-900/60 border border-slate-700/50">
-                        {getWeatherIconComponent(day.condition, "w-6 h-6")}
-                      </div>
-                      <div>
-                        <div className="text-sm font-bold text-white">{dayName}</div>
-                        <div className="text-[11px] text-slate-400 font-medium">
+                  <button
+                    type="button"
+                    aria-expanded={isSelected}
+                    aria-controls={isSelected ? detailsId : undefined}
+                    onClick={() =>
+                      setSelectedDayIndex(isSelected ? null : idx)
+                    }
+                    className="flex w-full items-start gap-3 px-4 py-4 text-left transition-colors hover:bg-white/[0.025]"
+                  >
+                    <div className="min-w-0 flex-1 space-y-1.5">
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <span className="text-sm font-medium text-paper sm:text-base">
+                          {dayName}
+                        </span>
+                        <span className="font-mono text-xs text-mist sm:text-sm">
                           {dateFormatted}
-                        </div>
+                        </span>
+                        <span
+                          aria-hidden="true"
+                          className="hidden text-line sm:inline"
+                        >
+                          ·
+                        </span>
+                        <span className="inline-flex items-center gap-1.5 text-sm text-mist">
+                          {getWeatherIconComponent(
+                            day.condition,
+                            "h-4 w-4 shrink-0 text-mist"
+                          )}
+                          {condition}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-sm text-mist">
+                        <span className="inline-flex items-baseline gap-1.5">
+                          Low
+                          <span className="font-mono tabular-nums text-paper">
+                            {minTempConverted}°{unit}
+                          </span>
+                        </span>
+
+                        <span
+                          aria-hidden="true"
+                          className="relative hidden h-1.5 w-28 shrink-0 overflow-hidden rounded-full bg-line md:block"
+                        >
+                          <span
+                            className="absolute h-full rounded-full bg-gradient-to-r from-rain to-beacon"
+                            style={{
+                              left: `${leftPercent}%`,
+                              width: `${widthPercent}%`,
+                            }}
+                          />
+                        </span>
+
+                        <span className="inline-flex items-baseline gap-1.5">
+                          High
+                          <span className="font-mono tabular-nums text-paper">
+                            {maxTempConverted}°{unit}
+                          </span>
+                        </span>
+
+                        <span className="inline-flex items-center gap-1.5">
+                          <CloudRain
+                            className="h-3.5 w-3.5 shrink-0 text-rain"
+                            aria-hidden="true"
+                          />
+                          Rain {day.rain_probability}%
+                        </span>
                       </div>
                     </div>
 
-                    {/* Rain Probability Badge */}
-                    <div className="flex items-center gap-1 text-xs text-sky-400 font-semibold w-24 shrink-0">
-                      <CloudRain className="w-3.5 h-3.5" />
-                      <span>{day.rain_probability}%</span>
+                    <div className="flex shrink-0 flex-col items-center gap-0.5 pt-0.5 text-xs text-mist">
+                      <ChevronDown
+                        className={`h-4 w-4 transition-transform ${
+                          isSelected ? "rotate-180" : ""
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <span>{isSelected ? "Hide" : "Details"}</span>
                     </div>
+                  </button>
 
-                    {/* Temperature Slider Range Bar */}
-                    <div className="flex-1 hidden md:flex items-center gap-3">
-                      <span className="text-xs font-semibold text-slate-400 w-8 text-right">
-                        {minTempConverted}°
-                      </span>
-                      <div className="relative flex-1 h-2 bg-slate-800 rounded-full overflow-hidden">
-                        <div
-                          className="absolute h-full bg-gradient-to-r from-sky-400 via-blue-500 to-amber-400 rounded-full"
-                          style={{
-                            left: `${Math.max(0, leftPercent)}%`,
-                            width: `${Math.max(10, widthPercent)}%`,
-                          }}
-                        />
-                      </div>
-                      <span className="text-xs font-bold text-white w-8">
-                        {maxTempConverted}°
-                      </span>
-                    </div>
-
-                    {/* Mobile Temp range view */}
-                    <div className="md:hidden text-right text-xs font-bold">
-                      <span className="text-white">{maxTempConverted}°</span>
-                      <span className="text-slate-400 ml-1">/ {minTempConverted}°</span>
-                    </div>
-
-                    <ChevronRight
-                      className={`w-4 h-4 text-slate-400 transition-transform duration-300 ${
-                        isSelected ? "rotate-90 text-sky-400" : ""
-                      }`}
-                    />
-                  </div>
-
-                  {/* Expanded detail panel */}
                   {isSelected && (
-                    <motion.div
-                      initial={{ opacity: 0, height: 0 }}
-                      animate={{ opacity: 1, height: "auto" }}
-                      exit={{ opacity: 0, height: 0 }}
-                      className="mt-3 pt-3 border-t border-slate-700/50 grid grid-cols-3 gap-2 text-xs"
+                    <div
+                      id={detailsId}
+                      className="border-t border-line/70 px-4 pb-4 pt-3"
                     >
-                      <div className="p-2.5 rounded-xl bg-slate-900/50">
-                        <span className="text-slate-400 block text-[10px]">Condition</span>
-                        <span className="font-semibold text-sky-300">{day.condition}</span>
-                      </div>
-                      <div className="p-2.5 rounded-xl bg-slate-900/50">
-                        <span className="text-slate-400 block text-[10px]">Max Wind</span>
-                        <span className="font-semibold text-slate-200 flex items-center gap-1">
-                          <Wind className="w-3 h-3 text-sky-400" /> {day.wind_speed_max} km/h
-                        </span>
-                      </div>
-                      <div className="p-2.5 rounded-xl bg-slate-900/50">
-                        <span className="text-slate-400 block text-[10px]">Rainfall</span>
-                        <span className="font-semibold text-cyan-300">
-                          {day.precipitation} mm
-                        </span>
-                      </div>
-                    </motion.div>
+                      <dl className="grid grid-cols-2 gap-4 sm:max-w-md sm:grid-cols-3">
+                        <div>
+                          <dt className="text-sm text-mist">Chance of rain</dt>
+                          <dd className="mt-0.5 font-mono text-sm tabular-nums text-paper">
+                            {day.rain_probability}%
+                          </dd>
+                        </div>
+                        <div>
+                          <dt className="text-sm text-mist">Rainfall</dt>
+                          <dd className="mt-0.5 font-mono text-sm tabular-nums text-paper">
+                            {rainfall.value} {rainfall.label}
+                          </dd>
+                        </div>
+                        <div>
+                          <dt className="text-sm text-mist">Max wind</dt>
+                          <dd className="mt-0.5 font-mono text-sm tabular-nums text-paper">
+                            {Math.round(windMax.value)} {windMax.label}
+                          </dd>
+                        </div>
+                      </dl>
+                    </div>
                   )}
-                </motion.div>
+                </div>
               );
             })}
           </motion.div>
         ) : (
-          /* Real Hourly Timeline */
           <motion.div
             key="hourly"
-            initial={{ opacity: 0, y: 10 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -10 }}
-            transition={{ duration: 0.3 }}
-            className="flex items-center gap-3 overflow-x-auto pb-3 pt-1 no-scrollbar"
+            role="tabpanel"
+            id="forecast-panel-hourly"
+            aria-labelledby="forecast-tab-hourly"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            transition={{ duration: 0.18 }}
+            className="overflow-hidden rounded-xl border border-line bg-shell/50"
           >
             {hourly.length > 0 ? (
-              hourly.map((item, index) => (
-                <motion.div
-                  key={(item.raw_time || item.time) + index}
-                  whileHover={{ y: -6, scale: 1.04 }}
-                  className="glass-panel-interactive rounded-2xl p-4 flex flex-col items-center justify-between min-w-[105px] h-40 space-y-2 shrink-0 text-center"
-                >
-                  <span className="text-xs font-semibold text-slate-400">{item.time}</span>
-                  <div className="p-2 rounded-xl bg-slate-900/60 border border-slate-700/50">
-                    {getWeatherIconComponent(item.condition, "w-6 h-6")}
-                  </div>
-                  <div className="text-lg font-bold text-white">
-                    {convertTemp(item.temperature, unit)}°
-                  </div>
-                  <div className="flex items-center gap-1 text-[11px] font-semibold text-sky-400">
-                    <CloudRain className="w-3 h-3" />
-                    <span>{item.rain_probability}%</span>
-                  </div>
-                </motion.div>
-              ))
+              <>
+                <div className="flex divide-x divide-line overflow-x-auto">
+                  {hourly.map((item, index) => (
+                    <div
+                      key={(item.raw_time || item.time) + index}
+                      className="flex min-w-[112px] shrink-0 flex-col items-center gap-1.5 px-3 py-4 text-center"
+                    >
+                      <span className="font-mono text-sm text-mist">
+                        {formatHourLabel(item.time)}
+                      </span>
+                      {getWeatherIconComponent(
+                        item.condition,
+                        "h-5 w-5 text-mist"
+                      )}
+                      <span className="text-xs text-mist">
+                        {describeCondition(item.condition)}
+                      </span>
+                      <span className="font-mono text-lg tabular-nums text-paper">
+                        {convertTemp(item.temperature, unit)}°{unit}
+                      </span>
+                      <span className="inline-flex items-center gap-1.5 font-mono text-xs tabular-nums text-mist">
+                        <CloudRain
+                          className="h-3.5 w-3.5 shrink-0 text-rain"
+                          aria-hidden="true"
+                        />
+                        Rain {item.rain_probability}%
+                      </span>
+                    </div>
+                  ))}
+                </div>
+                <p className="border-t border-line/70 px-4 py-2 text-xs text-mist sm:hidden">
+                  Swipe sideways to see more hours.
+                </p>
+              </>
             ) : (
-              <div className="w-full text-center py-8 text-xs text-slate-400">
-                Hourly telemetry is loading or unavailable.
+              <div className="px-4 py-10 text-center text-sm text-mist">
+                No hour-by-hour forecast is available for this location.
               </div>
             )}
           </motion.div>
         )}
       </AnimatePresence>
-    </div>
+    </section>
   );
 }

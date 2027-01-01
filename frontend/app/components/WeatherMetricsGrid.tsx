@@ -1,209 +1,119 @@
 "use client";
 
+import type { ReactNode } from "react";
 import { motion } from "framer-motion";
+import { CloudRain, Droplets, Umbrella, Wind } from "lucide-react";
+import { ForecastDay, WeatherMetrics, WeatherUnit } from "../types/weather";
 import {
-  Wind,
-  Droplets,
-  CloudRain,
-  Compass,
-  Thermometer,
-  ShieldCheck,
-} from "lucide-react";
-import { WeatherMetrics, WeatherUnit } from "../types/weather";
-import {
-  convertTemp,
+  compassWord,
+  convertPrecipitation,
   convertWindSpeed,
+  describeHumidity,
+  describeRainAmount,
+  describeRainChance,
   getBeaufortScale,
 } from "../utils/weather";
 
 interface WeatherMetricsGridProps {
   weather: WeatherMetrics;
   unit: WeatherUnit;
+  today?: ForecastDay;
 }
 
-export function WeatherMetricsGrid({ weather, unit }: WeatherMetricsGridProps) {
-  const containerVariants = {
-    hidden: { opacity: 0 },
-    show: {
-      opacity: 1,
-      transition: {
-        staggerChildren: 0.08,
-      },
-    },
-  };
+function MetricCell({
+  icon,
+  label,
+  value,
+  unit,
+  caption,
+}: {
+  icon: ReactNode;
+  label: string;
+  value: string | number;
+  unit?: string;
+  caption: string;
+}) {
+  return (
+    <div className="flex min-h-[132px] flex-col gap-2 bg-ink p-5">
+      <div className="flex items-center gap-2 text-sm text-mist">
+        {icon}
+        {label}
+      </div>
+      <div className="font-mono text-3xl font-medium tracking-[-0.02em] tabular-nums text-paper">
+        {value}
+        {unit && (
+          <span className="ml-1 font-sans text-sm font-normal text-mist">
+            {unit}
+          </span>
+        )}
+      </div>
+      <p className="mt-auto text-sm text-mist">{caption}</p>
+    </div>
+  );
+}
 
-  const itemVariants = {
-    hidden: { opacity: 0, y: 15 },
-    show: { opacity: 1, y: 0, transition: { duration: 0.4 } },
-  };
-
-  // Unit-aware temperatures
-  const currentTemp = convertTemp(weather.temperature, unit);
-  const feelsLikeTemp = convertTemp(weather.feels_like, unit);
-  const tempDiff = Math.abs(currentTemp - feelsLikeTemp);
-
-  const feelsMessage =
-    feelsLikeTemp > currentTemp
-      ? "Warmer due to humidity"
-      : feelsLikeTemp < currentTemp
-      ? "Colder due to wind chill"
-      : "Matches actual temperature";
-
-  // Real wind speed and Beaufort scale
+export function WeatherMetricsGrid({
+  weather,
+  unit,
+  today,
+}: WeatherMetricsGridProps) {
   const windInfo = convertWindSpeed(weather.wind_speed, unit);
+  const windSpeed = Math.round(windInfo.value);
   const beaufort = getBeaufortScale(weather.wind_speed);
-  const windDirectionDeg = weather.wind_direction ?? 0;
+  const windCaption =
+    weather.wind_direction != null
+      ? `${beaufort.label} from the ${compassWord(weather.wind_direction)}`
+      : beaufort.label;
+
+  const rainMm = today ? today.precipitation : weather.precipitation;
+  const rain = convertPrecipitation(rainMm, unit);
+  const rainLabel = today ? "Rain today" : "Rain now";
+  const rainCaption = today
+    ? describeRainAmount(today.precipitation)
+    : weather.precipitation > 0
+    ? "Falling right now"
+    : "No rain right now";
+
+  const chance = today ? today.rain_probability : null;
 
   return (
-    <motion.div
-      variants={containerVariants}
-      initial="hidden"
-      animate="show"
-      className="grid grid-cols-2 lg:grid-cols-4 gap-4 w-full"
+    <motion.section
+      initial={{ opacity: 0, y: 8 }}
+      animate={{ opacity: 1, y: 0 }}
+      transition={{ duration: 0.4, delay: 0.08 }}
+      aria-label="Current conditions"
+      className="relative z-10 grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-line bg-line lg:grid-cols-4"
     >
-      {/* 1. Wind Speed & Direction Compass Card */}
-      <motion.div
-        variants={itemVariants}
-        whileHover={{ y: -4 }}
-        className="glass-panel-interactive rounded-2xl p-5 flex flex-col justify-between"
-      >
-        <div className="flex items-center justify-between text-slate-400 text-xs font-semibold">
-          <span className="flex items-center gap-1.5">
-            <Wind className="w-4 h-4 text-sky-400" /> Wind
-          </span>
-          <Compass className="w-4 h-4 text-slate-500" />
-        </div>
-
-        <div className="my-3 flex items-center justify-between">
-          <div>
-            <div className="text-2xl font-bold text-white tracking-tight">
-              {windInfo.value}{" "}
-              <span className="text-xs font-normal text-slate-400">
-                {windInfo.label}
-              </span>
-            </div>
-            <p className="text-xs text-sky-300 font-medium mt-0.5">
-              {beaufort.label} ({windDirectionDeg}°)
-            </p>
-          </div>
-          {/* Compass visual indicator driven by real wind direction */}
-          <div
-            className="relative w-11 h-11 rounded-full border border-slate-700 bg-slate-900/60 flex items-center justify-center"
-            title={`Wind direction: ${windDirectionDeg}°`}
-          >
-            <div className="absolute text-[9px] font-bold text-slate-400 top-0.5">
-              N
-            </div>
-            <div
-              className="w-1 h-6 bg-gradient-to-t from-transparent via-sky-400 to-sky-400 rounded-full transition-transform duration-700"
-              style={{ transform: `rotate(${windDirectionDeg}deg)` }}
-            />
-          </div>
-        </div>
-
-        <div className="w-full bg-slate-800/60 h-1.5 rounded-full overflow-hidden">
-          <div
-            className="bg-sky-400 h-full rounded-full transition-all duration-500"
-            style={{ width: `${Math.min(100, (weather.wind_speed / 60) * 100)}%` }}
-          />
-        </div>
-      </motion.div>
-
-      {/* 2. Humidity Meter Card */}
-      <motion.div
-        variants={itemVariants}
-        whileHover={{ y: -4 }}
-        className="glass-panel-interactive rounded-2xl p-5 flex flex-col justify-between"
-      >
-        <div className="flex items-center justify-between text-slate-400 text-xs font-semibold">
-          <span className="flex items-center gap-1.5">
-            <Droplets className="w-4 h-4 text-blue-400" /> Humidity
-          </span>
-          <span className="text-slate-400 text-xs">{weather.humidity}%</span>
-        </div>
-
-        <div className="my-3">
-          <div className="text-2xl font-bold text-white tracking-tight">
-            {weather.humidity}%
-          </div>
-          <p className="text-xs text-slate-300 font-medium mt-0.5">
-            {weather.humidity > 70
-              ? "High moisture levels"
-              : weather.humidity < 30
-              ? "Dry atmosphere"
-              : "Comfortable relative humidity"}
-          </p>
-        </div>
-
-        <div className="w-full bg-slate-800/60 h-1.5 rounded-full overflow-hidden">
-          <div
-            className="bg-gradient-to-r from-blue-400 to-sky-300 h-full rounded-full transition-all duration-500"
-            style={{ width: `${weather.humidity}%` }}
-          />
-        </div>
-      </motion.div>
-
-      {/* 3. Precipitation Card */}
-      <motion.div
-        variants={itemVariants}
-        whileHover={{ y: -4 }}
-        className="glass-panel-interactive rounded-2xl p-5 flex flex-col justify-between"
-      >
-        <div className="flex items-center justify-between text-slate-400 text-xs font-semibold">
-          <span className="flex items-center gap-1.5">
-            <CloudRain className="w-4 h-4 text-cyan-400" /> Rain Volume
-          </span>
-        </div>
-
-        <div className="my-3">
-          <div className="text-2xl font-bold text-white tracking-tight">
-            {weather.precipitation}{" "}
-            <span className="text-xs font-normal text-slate-400">mm</span>
-          </div>
-          <p className="text-xs text-slate-300 font-medium mt-0.5">
-            {weather.precipitation > 5
-              ? "Heavy rain accumulation"
-              : weather.precipitation > 0
-              ? "Light precipitation"
-              : "No rainfall expected"}
-          </p>
-        </div>
-
-        <div className="w-full bg-slate-800/60 h-1.5 rounded-full overflow-hidden">
-          <div
-            className="bg-cyan-400 h-full rounded-full transition-all duration-500"
-            style={{ width: `${Math.min(100, (weather.precipitation / 10) * 100)}%` }}
-          />
-        </div>
-      </motion.div>
-
-      {/* 4. Feels Like Thermal Gauge Card */}
-      <motion.div
-        variants={itemVariants}
-        whileHover={{ y: -4 }}
-        className="glass-panel-interactive rounded-2xl p-5 flex flex-col justify-between"
-      >
-        <div className="flex items-center justify-between text-slate-400 text-xs font-semibold">
-          <span className="flex items-center gap-1.5">
-            <Thermometer className="w-4 h-4 text-amber-400" /> RealFeel
-          </span>
-          <ShieldCheck className="w-4 h-4 text-emerald-400" />
-        </div>
-
-        <div className="my-3">
-          <div className="text-2xl font-bold text-white tracking-tight">
-            {feelsLikeTemp}°{unit}
-          </div>
-          <p className="text-xs text-amber-300/90 font-medium mt-0.5">
-            {feelsMessage}
-          </p>
-        </div>
-
-        <div className="flex items-center justify-between text-[11px] text-slate-400 pt-1">
-          <span>Actual: {currentTemp}°</span>
-          <span>Diff: {tempDiff}°</span>
-        </div>
-      </motion.div>
-    </motion.div>
+      <MetricCell
+        icon={<CloudRain className="h-4 w-4 text-rain" aria-hidden="true" />}
+        label={rainLabel}
+        value={rain.value}
+        unit={rain.label}
+        caption={rainCaption}
+      />
+      <MetricCell
+        icon={<Umbrella className="h-4 w-4 text-mist" aria-hidden="true" />}
+        label="Chance of rain"
+        value={chance !== null ? chance : "—"}
+        unit={chance !== null ? "%" : undefined}
+        caption={
+          chance !== null ? describeRainChance(chance) : "Not available"
+        }
+      />
+      <MetricCell
+        icon={<Wind className="h-4 w-4 text-mist" aria-hidden="true" />}
+        label="Wind"
+        value={windSpeed}
+        unit={windInfo.label}
+        caption={windCaption}
+      />
+      <MetricCell
+        icon={<Droplets className="h-4 w-4 text-rain" aria-hidden="true" />}
+        label="Humidity"
+        value={weather.humidity}
+        unit="%"
+        caption={describeHumidity(weather.humidity)}
+      />
+    </motion.section>
   );
 }

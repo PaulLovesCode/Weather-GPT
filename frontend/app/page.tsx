@@ -1,7 +1,7 @@
 "use client";
 
 import { useEffect, useState, useRef } from "react";
-import { motion, AnimatePresence } from "framer-motion";
+import { motion, AnimatePresence, MotionConfig } from "framer-motion";
 import { AlertCircle } from "lucide-react";
 import { WeatherBackground } from "./components/WeatherBackground";
 import { WeatherHeader } from "./components/WeatherHeader";
@@ -29,6 +29,7 @@ import {
   fetchCurrentAndForecastByCoords,
   postChatMessage,
 } from "./utils/api";
+import { getFriendlyWeatherError } from "./utils/weather";
 
 const WEATHER_CACHE_KEY = "atmosphere_weather_cache";
 const COORDS_CACHE_KEY = "atmosphere_coords_cache";
@@ -44,6 +45,11 @@ interface CachedCoords {
   lon: number;
   ts: number;
 }
+
+type RetryTarget =
+  | { type: "city"; city: string }
+  | { type: "coords"; lat: number; lon: number }
+  | null;
 
 function readWeatherCache(): CachedWeather | null {
   try {
@@ -108,6 +114,7 @@ export default function Home() {
   const [forecast, setForecast] = useState<ForecastDay[]>([]);
   const [hourly, setHourly] = useState<HourlyPoint[]>([]);
   const [error, setError] = useState("");
+  const [retryTarget, setRetryTarget] = useState<RetryTarget>(null);
 
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [chatLoading, setChatLoading] = useState(false);
@@ -227,6 +234,7 @@ export default function Home() {
 
     setLoading(true);
     setError("");
+    setRetryTarget(null);
 
     try {
       const { weather: wData, forecast: fData } =
@@ -250,11 +258,8 @@ export default function Home() {
     } catch (err: unknown) {
       if (err instanceof Error && err.name === "AbortError") return;
       console.error("Map coordinate fetch error:", err);
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Could not connect to AtmosphereAI backend."
-      );
+      setError(getFriendlyWeatherError(err));
+      setRetryTarget({ type: "coords", lat: latitude, lon: longitude });
     } finally {
       setLoading(false);
     }
@@ -272,6 +277,7 @@ export default function Home() {
 
     setLoading(true);
     setError("");
+    setRetryTarget(null);
 
     try {
       const { weather: wData, forecast: fData } =
@@ -289,13 +295,22 @@ export default function Home() {
     } catch (err: unknown) {
       if (err instanceof Error && err.name === "AbortError") return;
       console.error("City search error:", err);
-      setError(
-        err instanceof Error
-          ? err.message
-          : "Could not connect to AtmosphereAI backend."
-      );
+      setError(getFriendlyWeatherError(err));
+      setRetryTarget({ type: "city", city: cityToSearch });
     } finally {
       setLoading(false);
+    }
+  }
+
+  function handleRetry() {
+    if (!retryTarget) {
+      searchWeather(city || "London");
+      return;
+    }
+    if (retryTarget.type === "city") {
+      searchWeather(retryTarget.city);
+    } else {
+      loadWeatherByCoords(retryTarget.lat, retryTarget.lon);
     }
   }
 
@@ -331,7 +346,8 @@ export default function Home() {
       const errorMsg: ChatMessage = {
         id: `msg-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
         role: "assistant",
-        content: "Sorry, I encountered an issue reaching the WeatherGPT server.",
+        content:
+          "Sorry, I couldn't reach the weather assistant. Please try again.",
       };
       setChatMessages((prev) => [...prev, errorMsg]);
     } finally {
@@ -340,106 +356,134 @@ export default function Home() {
   }
 
   return (
-    <div className="relative min-h-screen text-slate-100 font-sans selection:bg-sky-500/30 selection:text-sky-200">
-      {/* Condition Canvas Weather Background */}
-      <WeatherBackground condition={weather?.weather.condition || "Clear"} />
+    <MotionConfig reducedMotion="user">
+      <div className="relative min-h-screen font-sans text-paper">
+        {/* Sky band background */}
+        <WeatherBackground condition={weather?.weather.condition || "Clear"} />
 
-      {/* Header Bar */}
-      <WeatherHeader
-        city={city}
-        setCity={setCity}
-        onSearch={searchWeather}
-        onLocate={getCurrentLocation}
-        unit={unit}
-        onSetUnit={handleSetUnit}
-        onOpenChat={() => setIsChatOpen(true)}
-        onOpenMap={() => setIsMapOpen(true)}
-        loading={loading}
-        locationLoading={locationLoading}
-      />
+        {/* Header */}
+        <WeatherHeader
+          city={city}
+          setCity={setCity}
+          onSearch={searchWeather}
+          onLocate={getCurrentLocation}
+          unit={unit}
+          onSetUnit={handleSetUnit}
+          onOpenChat={() => setIsChatOpen(true)}
+          onOpenMap={() => setIsMapOpen(true)}
+          loading={loading}
+          locationLoading={locationLoading}
+        />
 
-      {/* Main Container */}
-      <main className="relative z-10 w-full max-w-6xl mx-auto px-4 pb-16 pt-2 space-y-6">
-        {/* Error Notification Alert */}
-        <AnimatePresence>
-          {error && (
-            <motion.div
-              initial={{ opacity: 0, y: -10 }}
-              animate={{ opacity: 1, y: 0 }}
-              exit={{ opacity: 0, y: -10 }}
-              className="p-4 rounded-2xl bg-rose-500/10 border border-rose-500/30 text-rose-300 text-xs font-medium flex items-center justify-between"
-            >
-              <div className="flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
-                <span>{error}</span>
-              </div>
-              <button
-                onClick={() => searchWeather(city || "London")}
-                className="px-3 py-1 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 font-bold transition-colors"
+        {/* Main */}
+        <main
+          aria-busy={loading}
+          className="relative z-10 mx-auto w-full max-w-5xl space-y-5 px-5 pb-16 pt-2"
+        >
+          {/* Error alert */}
+          <AnimatePresence>
+            {error && (
+              <motion.div
+                role="alert"
+                initial={{ opacity: 0, y: -6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -6 }}
+                className="flex flex-col gap-3 rounded-lg border border-alert/40 bg-alert/10 px-4 py-3 text-sm text-paper sm:flex-row sm:items-center sm:justify-between"
               >
-                Retry
-              </button>
-            </motion.div>
-          )}
-        </AnimatePresence>
+                <div className="flex items-start gap-2.5">
+                  <AlertCircle
+                    className="mt-0.5 h-4 w-4 shrink-0 text-alert"
+                    aria-hidden="true"
+                  />
+                  <span>{error}</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleRetry}
+                  className="inline-flex h-11 w-full shrink-0 items-center justify-center rounded-lg bg-paper px-4 text-sm font-medium text-ink transition-colors hover:bg-white sm:w-auto"
+                >
+                  Try again
+                </button>
+              </motion.div>
+            )}
+          </AnimatePresence>
 
-        {/* Loading Skeleton */}
-        {loading && !weather && <WeatherSkeleton />}
-
-        {/* Weather Content Layout */}
-        {weather && (
-          <div className="space-y-6">
-            {/* Top Row: Hero Current Weather Card */}
-            <CurrentWeatherCard
-              weather={weather}
-              unit={unit}
-              minTemp={forecast[0]?.temperature_min}
-              maxTemp={forecast[0]?.temperature_max}
-            />
-
-            {/* Middle Row: Tactical Weather Metrics Grid */}
-            <WeatherMetricsGrid weather={weather.weather} unit={unit} />
-
-            {/* Bottom Row: Forecast Section (Daily & Hourly) */}
-            {forecast.length > 0 && (
-              <ForecastSection
-                forecast={forecast}
-                hourly={hourly}
-                unit={unit}
-              />
+          {/* Refresh status */}
+          <div
+            role="status"
+            aria-live="polite"
+            className="flex min-h-4 items-center justify-end"
+          >
+            {loading && weather && (
+              <span className="flex items-center gap-2 text-sm text-mist">
+                <span
+                  aria-hidden="true"
+                  className="h-1.5 w-1.5 animate-pulse rounded-full bg-beacon"
+                />
+                Updating weather…
+              </span>
             )}
           </div>
-        )}
-      </main>
 
-      {/* WeatherGPT Assistant Drawer */}
-      <WeatherGPTDrawer
-        isOpen={isChatOpen}
-        onClose={() => setIsChatOpen(false)}
-        messages={chatMessages}
-        onSendMessage={handleSendChatMessage}
-        loading={chatLoading}
-        currentLocation={previousLocation}
-      />
+          {/* Loading skeleton */}
+          {loading && !weather && <WeatherSkeleton />}
 
-      {/* Interactive Weather Map */}
-      <AnimatePresence>
-        {isMapOpen && (
-          <WeatherMapModal
-            unit={unit}
-            initialCoords={
-              weather?.location?.latitude && weather?.location?.longitude
-                ? {
-                    lat: weather.location.latitude,
-                    lon: weather.location.longitude,
-                  }
-                : undefined
-            }
-            onClose={() => setIsMapOpen(false)}
-            onSelectLocation={loadWeatherByCoords}
-          />
-        )}
-      </AnimatePresence>
-    </div>
+          {/* Weather content */}
+          {weather && (
+            <div className="space-y-8">
+              <CurrentWeatherCard
+                weather={weather}
+                unit={unit}
+                minTemp={forecast[0]?.temperature_min}
+                maxTemp={forecast[0]?.temperature_max}
+              />
+
+              <WeatherMetricsGrid
+                weather={weather.weather}
+                unit={unit}
+                today={forecast[0]}
+              />
+
+              {forecast.length > 0 && (
+                <ForecastSection
+                  forecast={forecast}
+                  hourly={hourly}
+                  unit={unit}
+                />
+              )}
+            </div>
+          )}
+        </main>
+
+        {/* WeatherGPT Assistant Drawer */}
+        <WeatherGPTDrawer
+          isOpen={isChatOpen}
+          onClose={() => setIsChatOpen(false)}
+          messages={chatMessages}
+          onSendMessage={handleSendChatMessage}
+          loading={chatLoading}
+          currentLocation={previousLocation}
+        />
+
+        {/* Interactive Weather Map */}
+        <AnimatePresence>
+          {isMapOpen && (
+            <WeatherMapModal
+              unit={unit}
+              initialCoords={
+                weather?.location?.latitude && weather?.location?.longitude
+                  ? {
+                      lat: weather.location.latitude,
+                      lon: weather.location.longitude,
+                    }
+                  : undefined
+              }
+              onClose={() => setIsMapOpen(false)}
+              onSelectLocation={loadWeatherByCoords}
+            />
+          )}
+        </AnimatePresence>
+      </div>
+    </MotionConfig>
   );
 }

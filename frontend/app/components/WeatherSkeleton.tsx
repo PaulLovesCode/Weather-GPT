@@ -1,59 +1,61 @@
 "use client";
 
-import { motion } from "framer-motion";
-
 export function WeatherSkeleton() {
   return (
-    <div className="w-full space-y-6 animate-pulse">
-      {/* Hero Weather Card Skeleton */}
-      <div className="rounded-3xl glass-panel p-6 md:p-8 flex flex-col md:flex-row md:items-center justify-between gap-6">
-        <div className="space-y-4">
-          <div className="flex items-center gap-2">
-            <div className="w-9 h-9 rounded-xl bg-slate-800" />
-            <div className="space-y-2">
-              <div className="w-40 h-6 rounded-lg bg-slate-800" />
-              <div className="w-24 h-3 rounded-lg bg-slate-800/60" />
-            </div>
+    <>
+      <div role="status" className="sr-only">
+        Loading weather
+      </div>
+      <div
+        aria-hidden="true"
+        className="relative z-10 w-full animate-pulse space-y-8"
+      >
+        {/* Hero */}
+        <div className="space-y-5">
+          <div className="space-y-2">
+            <div className="h-4 w-40 rounded bg-shell" />
+            <div className="h-3 w-28 rounded bg-shell/70" />
           </div>
-          <div className="w-32 h-14 rounded-2xl bg-slate-800" />
-          <div className="flex gap-2">
-            <div className="w-16 h-7 rounded-xl bg-slate-800" />
-            <div className="w-16 h-7 rounded-xl bg-slate-800" />
-            <div className="w-24 h-7 rounded-xl bg-slate-800" />
+          <div className="flex items-end gap-4">
+            <div className="h-24 w-48 rounded-lg bg-shell" />
+            <div className="space-y-2 pb-2">
+              <div className="h-4 w-28 rounded bg-shell" />
+              <div className="h-3 w-24 rounded bg-shell/70" />
+            </div>
           </div>
         </div>
-        <div className="w-44 h-44 rounded-3xl bg-slate-800/50" />
-      </div>
 
-      {/* Metrics Grid Skeleton */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        {[1, 2, 3, 4].map((i) => (
-          <div key={i} className="glass-panel rounded-2xl p-5 h-36 flex flex-col justify-between">
-            <div className="flex justify-between">
-              <div className="w-16 h-3 rounded-md bg-slate-800" />
-              <div className="w-4 h-4 rounded-md bg-slate-800" />
+        {/* Observation strip */}
+        <div className="grid grid-cols-2 gap-px overflow-hidden rounded-xl border border-line bg-line lg:grid-cols-4">
+          {[1, 2, 3, 4].map((i) => (
+            <div
+              key={i}
+              className="flex min-h-[140px] flex-col gap-4 bg-ink p-5"
+            >
+              <div className="h-3 w-16 rounded bg-shell" />
+              <div className="h-7 w-20 rounded bg-shell" />
+              <div className="mt-auto h-1 w-full rounded-full bg-shell/70" />
             </div>
-            <div className="w-24 h-7 rounded-lg bg-slate-800" />
-            <div className="w-full h-1.5 rounded-full bg-slate-800" />
-          </div>
-        ))}
-      </div>
+          ))}
+        </div>
 
-      {/* Forecast Section Skeleton */}
-      <div className="space-y-3">
-        <div className="w-36 h-8 rounded-xl bg-slate-800" />
-        {[1, 2, 3, 4, 5].map((i) => (
-          <div key={i} className="glass-panel rounded-2xl p-4 h-16 flex items-center justify-between">
-            <div className="flex items-center gap-3">
-              <div className="w-8 h-8 rounded-xl bg-slate-800" />
-              <div className="w-20 h-4 rounded-md bg-slate-800" />
-            </div>
-            <div className="w-32 h-2 rounded-full bg-slate-800 hidden md:block" />
-            <div className="w-16 h-4 rounded-md bg-slate-800" />
+        {/* Forecast */}
+        <div className="space-y-4">
+          <div className="flex gap-6 border-b border-line pb-3">
+            <div className="h-4 w-12 rounded bg-shell" />
+            <div className="h-4 w-12 rounded bg-shell/70" />
           </div>
-        ))}
+          <div className="divide-y divide-line overflow-hidden rounded-xl border border-line bg-shell/50">
+            {[1, 2, 3, 4, 5].map((i) => (
+              <div key={i} className="flex items-center gap-4 px-4 py-4">
+                <div className="h-4 w-16 rounded bg-shell" />
+                <div className="hidden h-4 w-24 rounded bg-shell sm:block" />
+                <div className="ml-auto h-4 w-12 rounded bg-shell" />
+              </div>
+            ))}
+          </div>
+        </div>
       </div>
-    </div>
+    </>
   );
 }
-

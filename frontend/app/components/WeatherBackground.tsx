@@ -1,7 +1,6 @@
 "use client";
 
 import { useEffect, useRef } from "react";
-import { motion, AnimatePresence } from "framer-motion";
 import { SkyScene } from "./SkyScene";
 import { useTimeOfDay } from "../hooks/useTimeOfDay";
 
@@ -34,14 +33,13 @@ export function WeatherBackground({ condition }: WeatherBackgroundProps) {
       window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
     let animationFrameId: number;
-    let width = window.innerWidth;
-    let height = window.innerHeight;
+    let width = canvas.clientWidth || window.innerWidth;
+    let height = canvas.clientHeight || 480;
     let dpr = Math.min(window.devicePixelRatio || 1, 2);
 
     const setupDimensions = () => {
-      if (!canvas) return;
-      width = window.innerWidth;
-      height = window.innerHeight;
+      width = canvas.clientWidth || window.innerWidth;
+      height = canvas.clientHeight || 480;
       dpr = Math.min(window.devicePixelRatio || 1, 2);
 
       canvas.width = Math.floor(width * dpr);
@@ -60,7 +58,8 @@ export function WeatherBackground({ condition }: WeatherBackgroundProps) {
 
     const cond = condition.toLowerCase();
 
-    const isRain = cond.includes("rain") || cond.includes("drizzle") || cond.includes("shower");
+    const isRain =
+      cond.includes("rain") || cond.includes("drizzle") || cond.includes("shower");
     const isThunder = cond.includes("storm") || cond.includes("thunder");
     const isSnow = cond.includes("snow") || cond.includes("ice") || cond.includes("flurry");
     const isCloud = cond.includes("cloud") || cond.includes("overcast");
@@ -70,14 +69,14 @@ export function WeatherBackground({ condition }: WeatherBackgroundProps) {
     const particleCount = prefersReducedMotion
       ? 10
       : isRain || isThunder
-      ? 120
+      ? 90
       : isSnow
-      ? 80
+      ? 70
       : isFog
-      ? 40
+      ? 32
       : isCloud
-      ? 30
-      : 45;
+      ? 24
+      : 36;
 
     const particles = Array.from({ length: particleCount }, () => ({
       x: Math.random() * width,
@@ -88,7 +87,7 @@ export function WeatherBackground({ condition }: WeatherBackgroundProps) {
         ? Math.random() * 1.5 + 0.8
         : isFog
         ? Math.random() * 160 + 60
-        : Math.random() * 4 + 1,
+        : Math.random() * 3 + 1,
       length: isRain || isThunder ? Math.random() * 20 + 10 : 0,
       speedY: prefersReducedMotion
         ? 0
@@ -117,7 +116,7 @@ export function WeatherBackground({ condition }: WeatherBackgroundProps) {
         : isRain || isThunder
         ? Math.random() * 0.5 + 0.2
         : isClear
-        ? Math.random() * 0.35 + 0.15
+        ? Math.random() * 0.3 + 0.12
         : Math.random() * 0.08 + 0.02,
       rise: Math.random() * Math.PI * 2,
     }));
@@ -127,11 +126,10 @@ export function WeatherBackground({ condition }: WeatherBackgroundProps) {
     const renderNow = (time: number) => {
       ctx.clearRect(0, 0, width, height);
 
-      // Lightning flash
       if (isThunder && !prefersReducedMotion) {
         flashCounter++;
         if (flashCounter > 250 && Math.random() > 0.96) {
-          ctx.fillStyle = "rgba(255, 255, 255, 0.12)";
+          ctx.fillStyle = "rgba(255, 255, 255, 0.1)";
           ctx.fillRect(0, 0, width, height);
           flashCounter = 0;
         }
@@ -158,7 +156,7 @@ export function WeatherBackground({ condition }: WeatherBackgroundProps) {
         } else if (isSnow) {
           ctx.beginPath();
           ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
-          ctx.fillStyle = `rgba(240, 249, 255, ${p.opacity})`;
+          ctx.fillStyle = `rgba(232, 242, 246, ${p.opacity})`;
           ctx.fill();
 
           if (!prefersReducedMotion) {
@@ -171,10 +169,9 @@ export function WeatherBackground({ condition }: WeatherBackgroundProps) {
             }
           }
         } else if (isFog) {
-          // Drifting fog banks
           const gradient = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.size);
-          gradient.addColorStop(0, `rgba(226, 232, 240, ${p.opacity * 0.5})`);
-          gradient.addColorStop(1, "rgba(226, 232, 240, 0)");
+          gradient.addColorStop(0, `rgba(200, 214, 220, ${p.opacity * 0.45})`);
+          gradient.addColorStop(1, "rgba(200, 214, 220, 0)");
           ctx.fillStyle = gradient;
           ctx.beginPath();
           ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
@@ -189,8 +186,8 @@ export function WeatherBackground({ condition }: WeatherBackgroundProps) {
           }
         } else if (isCloud) {
           const gradient = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.size);
-          gradient.addColorStop(0, `rgba(148, 163, 184, ${p.opacity})`);
-          gradient.addColorStop(1, "rgba(148, 163, 184, 0)");
+          gradient.addColorStop(0, `rgba(170, 185, 192, ${p.opacity})`);
+          gradient.addColorStop(1, "rgba(170, 185, 192, 0)");
           ctx.fillStyle = gradient;
           ctx.beginPath();
           ctx.arc(p.x, p.y, p.size, 0, Math.PI * 2);
@@ -206,15 +203,15 @@ export function WeatherBackground({ condition }: WeatherBackgroundProps) {
             if (p.y > height + p.size) p.y = -p.size;
           }
         } else {
-          // Day: rising shimmering sun motes + subtle heat haze
-          // Night: cool stardust drifting upward
           const night = isNightRef.current;
           const swayX = Math.sin(p.rise + time * 0.0012) * 6;
           ctx.beginPath();
           ctx.arc(p.x + swayX, p.y, p.size, 0, Math.PI * 2);
           ctx.globalAlpha = night ? p.opacity * 0.5 : p.opacity;
-          ctx.fillStyle = night ? "#cbd5e1" : isClear ? "#fef3c7" : "#f59e0b";
-          ctx.shadowColor = night ? "rgba(148,163,184,0.4)" : "#fde68a";
+          ctx.fillStyle = night ? "#c5d2d8" : "#f2d6a2";
+          ctx.shadowColor = night
+            ? "rgba(160, 176, 184, 0.35)"
+            : "rgba(242, 210, 162, 0.5)";
           ctx.shadowBlur = night ? 4 : 8;
           ctx.fill();
           ctx.globalAlpha = 1;
@@ -252,40 +249,25 @@ export function WeatherBackground({ condition }: WeatherBackgroundProps) {
 
   const getAmbianceClass = () => {
     const cond = condition.toLowerCase();
-    if (cond.includes("thunder") || cond.includes("storm")) return "weather-ambient-thunder";
-    if (cond.includes("rain") || cond.includes("shower") || cond.includes("drizzle")) return "weather-ambient-rain";
+    if (cond.includes("thunder") || cond.includes("storm"))
+      return "weather-ambient-thunder";
+    if (cond.includes("rain") || cond.includes("shower") || cond.includes("drizzle"))
+      return "weather-ambient-rain";
     if (cond.includes("snow") || cond.includes("ice")) return "weather-ambient-snow";
-    if (cond.includes("cloud") || cond.includes("overcast") || cond.includes("mist")) return "weather-ambient-cloud";
+    if (cond.includes("cloud") || cond.includes("overcast") || cond.includes("mist"))
+      return "weather-ambient-cloud";
     return "weather-ambient-clear";
   };
 
   return (
-    <div className="fixed inset-0 pointer-events-none">
+    <div
+      aria-hidden="true"
+      className="sky-fade pointer-events-none fixed inset-x-0 top-0 z-0 h-[56vh] min-h-[380px] overflow-hidden"
+    >
       <SkyScene condition={condition} isNight={tod.isNight} />
-      <canvas ref={canvasRef} className="absolute inset-0 w-full h-full opacity-80" />
-
-      {/* Framer-motion ambient glow overlay */}
-      <AnimatePresence mode="sync">
-        <motion.div
-          key={`${condition}-${tod.phase}`}
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1 }}
-          exit={{ opacity: 0 }}
-          transition={{ duration: 1.4, ease: "easeInOut" }}
-          className={`absolute inset-0 ${getAmbianceClass()}`}
-        />
-      </AnimatePresence>
-
-      {/* Vignette */}
-      <div
-        className="absolute inset-0"
-        style={{
-          background:
-            tod.isNight
-              ? "radial-gradient(ellipse at center, transparent 45%, rgba(2, 6, 23, 0.55) 100%)"
-              : "radial-gradient(ellipse at center, transparent 55%, rgba(15, 23, 42, 0.35) 100%)",
-        }}
-      />
+      <canvas ref={canvasRef} className="absolute inset-0 h-full w-full opacity-70" />
+      <div className={`absolute inset-0 ${getAmbianceClass()}`} />
+      <div className="sky-scrim absolute inset-0" />
     </div>
   );
 }
