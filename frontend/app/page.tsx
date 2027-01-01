@@ -6,6 +6,7 @@ import { AlertCircle, LocateFixed } from "lucide-react";
 import { WeatherBackground } from "./components/WeatherBackground";
 import { WeatherHeader } from "./components/WeatherHeader";
 import { CurrentWeatherCard } from "./components/CurrentWeatherCard";
+import { WeatherCompanion } from "./components/WeatherCompanion";
 import { WeatherMetricsGrid } from "./components/WeatherMetricsGrid";
 import { ForecastSection } from "./components/ForecastSection";
 import { WeatherGPTDrawer } from "./components/WeatherGPTDrawer";
@@ -476,6 +477,13 @@ export default function Home() {
   return (
     <MotionConfig reducedMotion="user">
       <div className="relative min-h-screen font-sans text-paper">
+        <a
+          href="#main-content"
+          className="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-paper focus:px-4 focus:py-2 focus:text-sm focus:font-medium focus:text-ink"
+        >
+          Skip to main content
+        </a>
+
         {/* Sky band background */}
         <WeatherBackground condition={weather?.weather.condition || "Clear"} />
 
@@ -495,8 +503,9 @@ export default function Home() {
 
         {/* Main */}
         <main
+          id="main-content"
           aria-busy={loading}
-          className="relative z-10 mx-auto w-full max-w-5xl space-y-5 px-5 pb-16 pt-2"
+          className="relative z-10 mx-auto w-full max-w-5xl scroll-mt-4 space-y-5 px-5 pb-16 pt-2"
         >
           {/* Error alert */}
           <AnimatePresence>
@@ -596,6 +605,15 @@ export default function Home() {
             </div>
           )}
         </main>
+
+        {/* Side-margin animated 2D canvas companion (sits in the right empty space) */}
+        {weather && (
+          <WeatherCompanion
+            weather={weather.weather}
+            today={forecast[0]}
+            unit={unit}
+          />
+        )}
 
         {/* WeatherGPT Assistant Drawer */}
         <WeatherGPTDrawer

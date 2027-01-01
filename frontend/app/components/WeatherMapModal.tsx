@@ -522,7 +522,7 @@ export function WeatherMapModal({
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
       transition={{ duration: 0.2 }}
-      className="fixed inset-0 z-[60] flex flex-col bg-ink"
+      className="fixed inset-0 z-[60] flex flex-col overscroll-contain bg-ink"
     >
       <div className="relative z-10 flex items-center justify-between gap-3 border-b border-line bg-shell px-4 py-3 sm:px-5">
         <div className="flex min-w-0 items-center gap-3">

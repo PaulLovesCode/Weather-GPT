@@ -49,7 +49,7 @@ export function CurrentWeatherCard({
                 className="mt-0.5 h-4 w-4 shrink-0 text-mist"
                 aria-hidden="true"
               />
-              <h1 className="text-base font-medium text-paper sm:text-lg">
+              <h1 className="text-balance text-base font-medium text-paper sm:text-lg">
                 {locationLine}
               </h1>
             </div>

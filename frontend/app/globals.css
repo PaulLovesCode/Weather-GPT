@@ -42,6 +42,12 @@ html {
   color-scheme: dark;
 }
 
+@media (pointer: fine) {
+  html {
+    overscroll-behavior: none;
+  }
+}
+
 body {
   margin: 0;
   background-color: var(--ink);
@@ -63,8 +69,11 @@ body {
   outline-offset: 2px;
 }
 
-button {
+button,
+a,
+summary {
   -webkit-tap-highlight-color: transparent;
+  touch-action: manipulation;
 }
 
 /* Utilities */

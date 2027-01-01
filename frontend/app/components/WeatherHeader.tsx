@@ -58,7 +58,10 @@ export function WeatherHeader({
     <header className="relative z-20 mx-auto w-full max-w-5xl px-5 pb-2 pt-5">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-3 md:flex-nowrap md:gap-x-4">
         {/* Brand */}
-        <div className="order-1 shrink-0 text-base font-semibold tracking-[-0.02em] text-paper md:text-[17px]">
+        <div
+          translate="no"
+          className="order-1 shrink-0 text-base font-semibold tracking-[-0.02em] text-paper md:text-[17px]"
+        >
           Atmosphere<span className="text-beacon">AI</span>
         </div>
 
@@ -121,9 +124,12 @@ export function WeatherHeader({
             />
             <input
               ref={inputRef}
-              type="text"
+              type="search"
+              name="city"
+              autoComplete="off"
+              spellCheck={false}
               aria-label="Search for a city"
-              placeholder="Search city"
+              placeholder="Search city, e.g. Tokyo…"
               value={city}
               onChange={(e) => setCity(e.target.value)}
               className="h-full w-full min-w-0 bg-transparent px-2.5 text-base text-paper placeholder:text-mist focus:outline-none sm:text-sm"
@@ -139,7 +145,7 @@ export function WeatherHeader({
                   aria-hidden="true"
                 />
               )}
-              <span>{loading ? "Searching" : "Search"}</span>
+              <span>{loading ? "Searching…" : "Search"}</span>
             </button>
           </div>
         </form>

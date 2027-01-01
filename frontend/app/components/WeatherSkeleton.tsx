@@ -4,7 +4,7 @@ export function WeatherSkeleton() {
   return (
     <>
       <div role="status" className="sr-only">
-        Loading weather
+        Loading weather…
       </div>
       <div
         aria-hidden="true"

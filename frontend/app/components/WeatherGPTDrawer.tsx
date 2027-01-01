@@ -151,13 +151,16 @@ export function WeatherGPTDrawer({
                 />
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <h3
+                    <h2
                       id="weathergpt-drawer-title"
                       className="text-base font-semibold text-paper"
                     >
                       Ask about the weather
-                    </h3>
-                    <span className="rounded-md border border-line px-1.5 py-0.5 text-xs text-mist">
+                    </h2>
+                    <span
+                      translate="no"
+                      className="rounded-md border border-line px-1.5 py-0.5 text-xs text-mist"
+                    >
                       WeatherGPT
                     </span>
                   </div>
@@ -179,13 +182,13 @@ export function WeatherGPTDrawer({
             </div>
 
             {/* Messages */}
-            <div className="flex-1 space-y-4 overflow-y-auto px-5 py-5">
+            <div className="flex-1 space-y-4 overflow-y-auto overscroll-contain px-5 py-5">
               {messages.length === 0 ? (
                 <div className="flex h-full flex-col justify-center space-y-5">
                   <div className="space-y-1.5">
-                    <h4 className="text-base font-medium text-paper">
+                    <h3 className="text-base font-medium text-paper">
                       Ask a question about the weather
-                    </h4>
+                    </h3>
                     <p className="text-sm leading-relaxed text-mist">
                       Get a quick answer about temperature, rain, or what to
                       wear today.
@@ -264,8 +267,10 @@ export function WeatherGPTDrawer({
                 <input
                   ref={inputRef}
                   type="text"
+                  name="question"
+                  autoComplete="off"
                   aria-label="Ask a question about the weather"
-                  placeholder="Ask about today's weather…"
+                  placeholder="Ask about today’s weather…"
                   value={input}
                   onChange={(e) => setInput(e.target.value)}
                   className="h-12 min-w-0 flex-1 rounded-lg border border-line bg-ink px-3.5 text-base text-paper placeholder:text-mist focus:border-beacon focus:outline-none focus:ring-2 focus:ring-beacon/20 sm:text-sm"

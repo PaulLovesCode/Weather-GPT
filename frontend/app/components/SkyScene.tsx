@@ -47,6 +47,7 @@ uniform float uFlash;
 uniform float uLightningGlow;
 uniform float uRainMist;
 uniform float uSnowTint;
+uniform float uAspect;
 
 float hash(vec2 p) {
   return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
@@ -103,15 +104,21 @@ void main() {
   col += uSunGlow * sunRadiance * 1.2 * sunVisible;
   col += uSunGlow * exp(-dSun * 9.0) * 0.6 * sunVisible;
 
-  // Stars at night
+  // Stars at night (soft round points, aspect-corrected so cells stay square)
   float starDensity = uNightStars * (1.0 - uCloudCover * 0.85);
   if (starDensity > 0.001) {
-    vec2 cell = floor(uv * vec2(90.0, 55.0));
+    vec2 starUv = vec2(uv.x * uAspect, uv.y) * 55.0;
+    vec2 cell = floor(starUv);
+    vec2 local = fract(starUv) - 0.5;
     float h = hash(cell);
-    float star = step(0.985, h);
-    float twinkle = 0.5 + 0.5 * sin(uTime * (1.0 + h * 4.0) + h * 40.0);
-    float stars = star * twinkle * smoothstep(0.25, 0.7, y);
-    col += vec3(stars * starDensity * 1.3);
+    float star = step(0.992, h);
+    vec2 jitter =
+      (vec2(hash(cell + 11.3), hash(cell + 47.1)) - 0.5) * 0.45;
+    float radius = 0.06 + 0.05 * hash(cell + 3.7);
+    float core = smoothstep(radius, 0.0, length(local - jitter));
+    float twinkle = 0.55 + 0.45 * sin(uTime * (1.0 + h * 4.0) + h * 40.0);
+    float stars = star * core * twinkle * smoothstep(0.25, 0.7, y);
+    col += vec3(stars * starDensity * 1.6);
   }
 
   // Cloud layer (wispy, drifting)
@@ -173,6 +180,7 @@ const DEFAULT_UNIFORMS: SkyUniforms = {
   uLightningGlow: { value: 0.0 },
   uRainMist: { value: 0.0 },
   uSnowTint: { value: 0.0 },
+  uAspect: { value: 1.0 },
 };
 
 export function SkyScene({ condition, isNight: propIsNight }: SkySceneProps) {
@@ -193,16 +201,29 @@ export function SkyScene({ condition, isNight: propIsNight }: SkySceneProps) {
     if (!mount) return;
 
     const renderer = new THREE.WebGLRenderer({ antialias: true });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
     renderer.domElement.style.width = "100%";
     renderer.domElement.style.height = "100%";
     renderer.domElement.className = "absolute inset-0 w-full h-full";
     mount.appendChild(renderer.domElement);
 
+    let sceneWidth = 0;
+    let sceneHeight = 0;
+    const resizeScene = () => {
+      const nextWidth = Math.max(1, mount.clientWidth || window.innerWidth);
+      const nextHeight = Math.max(1, mount.clientHeight || window.innerHeight);
+      if (nextWidth === sceneWidth && nextHeight === sceneHeight) return;
+      sceneWidth = nextWidth;
+      sceneHeight = nextHeight;
+      renderer.setSize(sceneWidth, sceneHeight, false);
+      uniforms.uAspect.value = sceneWidth / sceneHeight;
+    };
+
     const uniforms: SkyUniforms = {
       ...DEFAULT_UNIFORMS,
     };
+
+    resizeScene();
 
     const scene = new THREE.Scene();
     const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, 0, 1);
@@ -300,15 +321,21 @@ export function SkyScene({ condition, isNight: propIsNight }: SkySceneProps) {
     }
 
     const handleResize = () => {
-      renderer.setSize(window.innerWidth, window.innerHeight);
+      resizeScene();
       if (prefersReducedMotion) {
         renderFrame(performance.now() / 1000);
       }
     };
     window.addEventListener("resize", handleResize);
+    const resizeObserver =
+      typeof ResizeObserver !== "undefined"
+        ? new ResizeObserver(handleResize)
+        : null;
+    resizeObserver?.observe(mount);
 
     return () => {
       window.removeEventListener("resize", handleResize);
+      resizeObserver?.disconnect();
       cancelAnimationFrame(frameRequestId);
       geometry.dispose();
       material.dispose();
