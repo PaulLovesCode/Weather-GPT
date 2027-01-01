@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useRef } from "react";
 import { motion, AnimatePresence, MotionConfig } from "framer-motion";
-import { AlertCircle } from "lucide-react";
+import { AlertCircle, LocateFixed } from "lucide-react";
 import { WeatherBackground } from "./components/WeatherBackground";
 import { WeatherHeader } from "./components/WeatherHeader";
 import { CurrentWeatherCard } from "./components/CurrentWeatherCard";
@@ -114,7 +114,9 @@ export default function Home() {
   const [forecast, setForecast] = useState<ForecastDay[]>([]);
   const [hourly, setHourly] = useState<HourlyPoint[]>([]);
   const [error, setError] = useState("");
+  const [locationNotice, setLocationNotice] = useState("");
   const [retryTarget, setRetryTarget] = useState<RetryTarget>(null);
+  const initialLocationRequested = useRef(false);
 
   const [chatMessages, setChatMessages] = useState<ChatMessage[]>([]);
   const [chatLoading, setChatLoading] = useState(false);
@@ -140,7 +142,10 @@ export default function Home() {
       setLoading(false);
     }
 
-    getCurrentLocation();
+    if (!initialLocationRequested.current) {
+      initialLocationRequested.current = true;
+      getCurrentLocation();
+    }
   }, []);
 
   const handleSetUnit = (newUnit: WeatherUnit) => {
@@ -153,7 +158,21 @@ export default function Home() {
   };
 
   function getCurrentLocation() {
+    setLocationNotice("");
+
+    if (typeof window !== "undefined" && !window.isSecureContext) {
+      setLocationNotice(
+        "Your browser only shares location over HTTPS or localhost. Search for a city instead."
+      );
+      setLocationLoading(false);
+      searchWeather("London");
+      return;
+    }
+
     if (!navigator.geolocation) {
+      setLocationNotice(
+        "This browser doesn't support location sharing. Search for a city instead."
+      );
       setLocationLoading(false);
       searchWeather("London");
       return;
@@ -182,6 +201,7 @@ export default function Home() {
         setWeather(wData);
         setForecast(fData.forecast || []);
         setHourly(fData.hourly || []);
+        setLocationNotice("");
 
         if (wData.location?.name) {
           setPreviousLocation(wData.location.name);
@@ -189,7 +209,9 @@ export default function Home() {
       } catch (err: unknown) {
         if (err instanceof Error && err.name === "AbortError") return;
         console.error("Coordinate fetch error:", err);
-        searchWeather("London");
+        setLocationNotice(
+          "Your location was found, but the weather service couldn't load it. Please try again."
+        );
       } finally {
         setLoading(false);
         setLocationLoading(false);
@@ -211,21 +233,36 @@ export default function Home() {
       },
       (geoError) => {
         console.error("Geolocation error:", geoError);
+        let notice: string;
+        if (geoError.code === 1) {
+          notice =
+            "Location access is blocked. Allow location permission for this site in your browser, then try again.";
+        } else if (geoError.code === 3) {
+          notice =
+            "Finding your location took too long. Try again or search for a city.";
+        } else {
+          notice =
+            "Your browser couldn't determine your location. Try again or search for a city.";
+        }
+        setLocationNotice(notice);
         if (!cachedCoords) {
           setLoading(false);
           setLocationLoading(false);
-          searchWeather("London");
+          searchWeather("London", true);
+        } else {
+          setLocationLoading(false);
         }
       },
       {
         enableHighAccuracy: false,
-        timeout: 4000,
+        timeout: 10000,
         maximumAge: 300000,
       }
     );
   }
 
   async function loadWeatherByCoords(latitude: number, longitude: number) {
+    setLocationNotice("");
     if (activeAbortController.current) {
       activeAbortController.current.abort();
     }
@@ -265,7 +302,10 @@ export default function Home() {
     }
   }
 
-  async function searchWeather(targetCity?: string) {
+  async function searchWeather(
+    targetCity?: string,
+    preserveLocationNotice = false
+  ) {
     const cityToSearch = (targetCity || city).trim();
     if (!cityToSearch) return;
 
@@ -278,6 +318,9 @@ export default function Home() {
     setLoading(true);
     setError("");
     setRetryTarget(null);
+    if (!preserveLocationNotice) {
+      setLocationNotice("");
+    }
 
     try {
       const { weather: wData, forecast: fData } =
@@ -413,6 +456,30 @@ export default function Home() {
               </motion.div>
             )}
           </AnimatePresence>
+
+          {/* Location notice (geolocation failed or blocked) */}
+          {locationNotice && !error && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex flex-col gap-3 rounded-lg border border-line bg-shell px-4 py-3 text-sm text-paper sm:flex-row sm:items-center sm:justify-between"
+            >
+              <div className="flex items-start gap-2.5">
+                <LocateFixed
+                  className="mt-0.5 h-4 w-4 shrink-0 text-mist"
+                  aria-hidden="true"
+                />
+                <span>{locationNotice}</span>
+              </div>
+              <button
+                type="button"
+                onClick={getCurrentLocation}
+                className="inline-flex h-11 w-full shrink-0 items-center justify-center rounded-lg border border-line px-4 text-sm font-medium text-paper transition-colors hover:bg-white/5 sm:w-auto"
+              >
+                Try again
+              </button>
+            </div>
+          )}
 
           {/* Refresh status */}
           <div
