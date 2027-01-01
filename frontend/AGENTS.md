@@ -139,6 +139,10 @@ Temperature range bars may use the functional `from-rain to-beacon` gradient.
 - State is explicit: skeleton on first load, "Updating weather…" status when
   refreshing cached data, `role="alert"` error banner with a working "Try
   again" button and a friendly message, and real empty states for hourly data.
+- Location: "My location" tries browser geolocation first, then falls back to
+  approximate network/IP location via `/api/location/ip` and shows a clear
+  notice ("Showing weather near … based on your network location") rather than
+  silently substituting a placeholder city. Never hide geolocation failures.
 - Icons from `getWeatherIconComponent` are colorless; pass a `text-*` class at
   the call site.
 

@@ -62,6 +62,31 @@ export async function fetchCurrentAndForecastByCoords(
   };
 }
 
+export interface IpLocation {
+  name: string;
+  latitude: number;
+  longitude: number;
+  country?: string;
+  admin1?: string;
+  approximate?: boolean;
+}
+
+export async function fetchIpLocation(signal?: AbortSignal): Promise<IpLocation> {
+  const response = await fetch(`${API_BASE_URL}/api/location/ip`, { signal });
+  const data = await response.json().catch(() => null);
+
+  if (
+    !response.ok ||
+    !data ||
+    typeof data.latitude !== "number" ||
+    typeof data.longitude !== "number"
+  ) {
+    throw new Error(`Failed to estimate location (${response.status})`);
+  }
+
+  return data as IpLocation;
+}
+
 export async function postChatMessage(
   message: string,
   previousLocation?: string | null,

@@ -14,8 +14,10 @@ import http_client
 from cache import ProviderUnavailable
 from geocoding import (
     GeocodingUnavailable,
+    IPGeolocationUnavailable,
     _coordinate_fallback,
     get_coordinates,
+    locate_by_ip,
     reverse_geocode,
     search_locations,
 )
@@ -288,6 +290,25 @@ async def location(city: str):
     if result is None:
         return _city_not_found()
     return result
+
+
+@app.get(
+    "/api/location/ip",
+    dependencies=[Depends(rate_limit("20/minute", scope="location"))],
+)
+async def ip_location(request: Request):
+    """Approximate location from the client's IP address (city-level)."""
+    client_ip = client_ip_from_request(request)
+    try:
+        return await locate_by_ip(client_ip)
+    except IPGeolocationUnavailable:
+        return _error_response(
+            503,
+            "IP_LOCATION_UNAVAILABLE",
+            "Couldn't estimate your location from your network. "
+            "Please search for a city instead.",
+            True,
+        )
 
 
 @app.get(

@@ -156,6 +156,11 @@ If the city is not found: HTTP 404 with `{ "detail": "Location not found", "erro
 ### City search (autocomplete / suggestions)
 `GET /api/locations?city={city}` → `{ "results": [ { "name", "latitude", "longitude", "country", "admin1" } ] }`
 
+### Approximate location from network (IP fallback)
+`GET /api/location/ip` → `{ "name", "latitude", "longitude", "country", "admin1", "approximate": true }`
+
+Used by the web app when precise browser geolocation is blocked or unavailable, so users see city-level weather near them instead of a fixed placeholder. The client IP comes from proxy headers when trusted; private/local IPs fall back to the server's public egress IP (useful for local development). Results are cached for `IP_GEOLOCATION_CACHE_TTL` (default 1 h) and served stale if the lookup provider (`ipwho.is`) is briefly down. If the lookup fails, the endpoint returns HTTP 503 `IP_LOCATION_UNAVAILABLE`.
+
 ### Coordinate variants
 - `GET /api/weather/current?lat={lat}&lon={lon}`
 - `GET /api/forecast/current?lat={lat}&lon={lon}`
@@ -197,6 +202,7 @@ If the city is not found: HTTP 404 with `{ "detail": "Location not found", "erro
 - **Stale fallback**: if Open-Meteo is briefly unreachable, a stale cached copy is returned with `degraded: true` instead of an error.
 - **Chat**: deterministic intent parsing runs first; LLM intent extraction is only consulted when no city is found in the message, and never overrides a parsed city. For replies, Gemini (multiple models via `GEMINI_MODELS`) is tried first, then OpenRouter, each with explicit timeouts and an overall `LLM_TOTAL_TIMEOUT` budget. Failures fall through to the grounded deterministic composer.
 - **Reverse geocoding**: Nominatim first, then BigDataCloud, then coordinates-only fallback — so weather never blocks on a geocoder outage.
+- **Approximate IP location**: when browser geolocation is denied/unavailable, the frontend calls `/api/location/ip` and shows nearby weather with an "approximate location" notice. City-level only; sends the client public IP to `ipwho.is` (cacheable via `IP_GEOLOCATION_CACHE_TTL`).
 - **CORS**: exact origins from `CORS_ORIGINS` plus Vercel preview domains matched by `CORS_ORIGIN_REGEX`.
 
 ## Configuration (all overridable via `.env`)

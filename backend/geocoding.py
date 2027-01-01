@@ -19,7 +19,9 @@ Reverse geocoding fixes:
     endpoint still works when Nominatim is unavailable
 """
 
+import ipaddress
 import logging
+import math
 from typing import Any
 
 import httpx
@@ -39,10 +41,15 @@ NOMINATIM_URL = "https://nominatim.openstreetmap.org/reverse"
 BIGDATACLOUD_URL = (
     "https://api.bigdatacloud.net/data/reverse-geocode-client"
 )
+IP_GEOLOCATION_URL = "https://ipwho.is"
 
 
 class GeocodingUnavailable(Exception):
     """City search provider failed and no stale cached result exists."""
+
+
+class IPGeolocationUnavailable(Exception):
+    """IP-based approximate location lookup failed."""
 
 
 def _headers() -> dict[str, str]:
@@ -177,6 +184,115 @@ def _coordinate_fallback(
         "latitude": latitude,
         "longitude": longitude,
     }
+
+
+def _public_ip_or_none(raw_ip: str | None) -> str | None:
+    """Return a routable public IP, or None for private/loopback/invalid."""
+    if not raw_ip:
+        return None
+    candidate = raw_ip.strip()
+    # Strip IPv6 zone identifiers and IPv4 port suffixes if present.
+    if candidate.startswith("[") and "]" in candidate:
+        candidate = candidate[1 : candidate.index("]")]
+    if candidate.count(":") == 1 and "." in candidate:
+        candidate = candidate.split(":", 1)[0]
+    try:
+        address = ipaddress.ip_address(candidate)
+    except ValueError:
+        return None
+    if (
+        address.is_private
+        or address.is_loopback
+        or address.is_link_local
+        or address.is_multicast
+        or address.is_reserved
+        or address.is_unspecified
+    ):
+        return None
+    return str(address)
+
+
+async def locate_by_ip(client_ip: str | None = None) -> dict[str, Any]:
+    """Estimate a city from the client's public IP (cached, stale fallback).
+
+    Private/loopback/invalid IPs (e.g. local development) query the provider
+    without an IP so it uses the server's public egress address.
+    """
+    target_ip = _public_ip_or_none(client_ip)
+    cache = get_geocoding_cache()
+    key = f"ip:{target_ip or 'auto'}"
+    ttl = config.IP_GEOLOCATION_CACHE_TTL
+
+    async def _fetch() -> dict[str, Any]:
+        url = (
+            f"{IP_GEOLOCATION_URL}/{target_ip}"
+            if target_ip
+            else f"{IP_GEOLOCATION_URL}/"
+        )
+        try:
+            response = await http_client.get(
+                url,
+                provider="ipwho",
+                operation="ip_locate",
+                headers=_headers(),
+            )
+            data = response.json()
+        except (
+            http_client.RetryExhausted,
+            httpx.HTTPError,
+            ValueError,
+            TypeError,
+        ) as exc:
+            logger.warning(
+                "geocoder provider=ipwho operation=ip_locate error=%s",
+                type(exc).__name__,
+            )
+            raise IPGeolocationUnavailable("ip location lookup failed") from exc
+
+        if not isinstance(data, dict) or data.get("success") is False:
+            raise IPGeolocationUnavailable("ip location provider rejected query")
+
+        try:
+            latitude = float(data.get("latitude"))
+            longitude = float(data.get("longitude"))
+        except (TypeError, ValueError):
+            raise IPGeolocationUnavailable("ip location missing coordinates") from None
+        if (
+            not math.isfinite(latitude)
+            or not math.isfinite(longitude)
+            or latitude < -90
+            or latitude > 90
+            or longitude < -180
+            or longitude > 180
+        ):
+            raise IPGeolocationUnavailable("ip location coordinates out of range")
+
+        name = (
+            data.get("city")
+            or data.get("region")
+            or data.get("country")
+            or "Approximate location"
+        )
+        result: dict[str, Any] = {
+            "name": str(name).strip() or "Approximate location",
+            "latitude": latitude,
+            "longitude": longitude,
+            "country": data.get("country") or "",
+            "admin1": data.get("region") or "",
+            "approximate": True,
+        }
+        return result
+
+    try:
+        return await cache.get_or_fetch(key, ttl, _fetch)
+    except IPGeolocationUnavailable:
+        stale = await cache.get_stale(key)
+        if stale is not None:
+            logger.warning(
+                "geocoder provider=ipwho stale fallback key=%s", key
+            )
+            return stale
+        raise
 
 
 async def reverse_geocode(

@@ -27,6 +27,7 @@ import {
 import {
   fetchCurrentAndForecastByCity,
   fetchCurrentAndForecastByCoords,
+  fetchIpLocation,
   postChatMessage,
 } from "./utils/api";
 import { getFriendlyWeatherError } from "./utils/weather";
@@ -160,33 +161,19 @@ export default function Home() {
   function getCurrentLocation() {
     setLocationNotice("");
 
-    if (typeof window !== "undefined" && !window.isSecureContext) {
-      setLocationNotice(
-        "Your browser only shares location over HTTPS or localhost. Search for a city instead."
-      );
-      setLocationLoading(false);
-      searchWeather("London");
-      return;
-    }
-
-    if (!navigator.geolocation) {
-      setLocationNotice(
-        "This browser doesn't support location sharing. Search for a city instead."
-      );
-      setLocationLoading(false);
-      searchWeather("London");
-      return;
-    }
-
     if (activeAbortController.current) {
       activeAbortController.current.abort();
     }
     const controller = new AbortController();
     activeAbortController.current = controller;
 
-    setLocationLoading(true);
+    const cachedCoords = readCoordsCache();
 
-    const applyCoords = async (latitude: number, longitude: number) => {
+    const applyCoords = async (
+      latitude: number,
+      longitude: number,
+      options: { approximate?: boolean; sourceName?: string } = {}
+    ) => {
       try {
         const { weather: wData, forecast: fData } =
           await fetchCurrentAndForecastByCoords(
@@ -194,6 +181,7 @@ export default function Home() {
             longitude,
             controller.signal
           );
+        if (controller.signal.aborted) return;
 
         writeCoordsCache(latitude, longitude);
         writeWeatherCache({ weather: wData, forecast: fData });
@@ -201,7 +189,14 @@ export default function Home() {
         setWeather(wData);
         setForecast(fData.forecast || []);
         setHourly(fData.hourly || []);
-        setLocationNotice("");
+
+        if (options.approximate) {
+          const place =
+            wData.location?.name || options.sourceName || "your area";
+          setLocationNotice(
+            `Showing weather near ${place} based on your network location. Allow location access or search for a city for exact results.`
+          );
+        }
 
         if (wData.location?.name) {
           setPreviousLocation(wData.location.name);
@@ -210,14 +205,47 @@ export default function Home() {
         if (err instanceof Error && err.name === "AbortError") return;
         console.error("Coordinate fetch error:", err);
         setLocationNotice(
-          "Your location was found, but the weather service couldn't load it. Please try again."
+          options.approximate
+            ? "Couldn't load weather for your approximate location. Please search for a city."
+            : "Your location was found, but the weather service couldn't load it. Please try again."
         );
       } finally {
-        setLoading(false);
-        setLocationLoading(false);
+        if (!controller.signal.aborted) {
+          setLoading(false);
+          setLocationLoading(false);
+        }
       }
     };
-    const cachedCoords = readCoordsCache();
+
+    const fallbackToIpLocation = async (geoNotice: string) => {
+      setLoading(true);
+      try {
+        const ipLocation = await fetchIpLocation(controller.signal);
+        if (controller.signal.aborted) return;
+        await applyCoords(ipLocation.latitude, ipLocation.longitude, {
+          approximate: true,
+          sourceName: ipLocation.name,
+        });
+      } catch (err: unknown) {
+        if (err instanceof Error && err.name === "AbortError") return;
+        console.error("IP location fallback error:", err);
+        if (cachedCoords) {
+          setLocationNotice(
+            "Couldn't determine your location. Showing your last known location — search for a city if that isn't right."
+          );
+          setLocationLoading(false);
+          return;
+        }
+        setLocationNotice(
+          `${geoNotice} Showing London — search for a city for your local weather.`
+        );
+        setLocationLoading(false);
+        setLoading(false);
+        searchWeather("London", true);
+      }
+    };
+
+    setLocationLoading(true);
     if (cachedCoords) {
       setLoading(false);
       applyCoords(cachedCoords.lat, cachedCoords.lon);
@@ -225,40 +253,81 @@ export default function Home() {
       setLoading(true);
     }
 
-    navigator.geolocation.getCurrentPosition(
-      async (position) => {
-        const { latitude, longitude } = position.coords;
-        writeCoordsCache(latitude, longitude);
-        applyCoords(latitude, longitude);
-      },
-      (geoError) => {
-        console.error("Geolocation error:", geoError);
-        let notice: string;
-        if (geoError.code === 1) {
-          notice =
-            "Location access is blocked. Allow location permission for this site in your browser, then try again.";
-        } else if (geoError.code === 3) {
-          notice =
-            "Finding your location took too long. Try again or search for a city.";
-        } else {
-          notice =
-            "Your browser couldn't determine your location. Try again or search for a city.";
-        }
-        setLocationNotice(notice);
-        if (!cachedCoords) {
-          setLoading(false);
-          setLocationLoading(false);
-          searchWeather("London", true);
-        } else {
-          setLocationLoading(false);
-        }
-      },
-      {
-        enableHighAccuracy: false,
-        timeout: 10000,
-        maximumAge: 300000,
+    const handleNoPreciseLocation = (notice: string) => {
+      if (cachedCoords) {
+        setLocationLoading(false);
+        setLocationNotice(
+          `${notice} Showing your last known location — search for a city if that isn't right.`
+        );
+        return;
       }
-    );
+      fallbackToIpLocation(notice);
+    };
+
+    if (typeof window !== "undefined" && !window.isSecureContext) {
+      handleNoPreciseLocation(
+        "Your browser only shares exact location over HTTPS or localhost."
+      );
+      return;
+    }
+
+    if (!navigator.geolocation) {
+      handleNoPreciseLocation(
+        "This browser doesn't support exact location sharing."
+      );
+      return;
+    }
+
+    const requestPreciseLocation = () => {
+      navigator.geolocation.getCurrentPosition(
+        (position) => {
+          if (controller.signal.aborted) return;
+          const { latitude, longitude } = position.coords;
+          writeCoordsCache(latitude, longitude);
+          setLocationNotice("");
+          applyCoords(latitude, longitude);
+        },
+        (geoError) => {
+          console.error("Geolocation error:", geoError);
+          if (geoError.code === 1) {
+            handleNoPreciseLocation(
+              "Location access is blocked. Allow location permission for this site in your browser."
+            );
+          } else if (geoError.code === 3) {
+            handleNoPreciseLocation("Finding your location took too long.");
+          } else {
+            handleNoPreciseLocation(
+              "Your browser couldn't determine your location."
+            );
+          }
+        },
+        {
+          enableHighAccuracy: false,
+          timeout: 10000,
+          maximumAge: 300000,
+        }
+      );
+    };
+
+    if (navigator.permissions?.query) {
+      navigator.permissions
+        .query({ name: "geolocation" as PermissionName })
+        .then((status) => {
+          if (controller.signal.aborted) return;
+          if (status.state === "denied") {
+            handleNoPreciseLocation(
+              "Location access is blocked. Allow location permission for this site in your browser."
+            );
+            return;
+          }
+          requestPreciseLocation();
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) requestPreciseLocation();
+        });
+    } else {
+      requestPreciseLocation();
+    }
   }
 
   async function loadWeatherByCoords(latitude: number, longitude: number) {
